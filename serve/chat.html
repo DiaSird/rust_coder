@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>rust_coder チャット</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2330;--mut:#5f6873;--line:#d9dde3;--acc:#b93c0a;--on:#fff;--ng:#b91c1c}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--fg:#e6e8eb;--mut:#9aa3ad;--line:#343b45;--acc:#fb923c;--on:#14171c;--ng:#f87171}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;font:15px/1.6 system-ui,"Segoe UI","Yu Gothic UI",sans-serif;background:var(--bg);color:var(--fg)}
+header,footer{padding:12px 16px;background:var(--card)}
+header{border-bottom:1px solid var(--line);display:flex;gap:8px 16px;align-items:center;flex-wrap:wrap}
+footer{border-top:1px solid var(--line)}
+h1{font-size:16px;margin:0}
+#status{color:var(--mut);font-size:13px;margin-left:auto}
+main{flex:1;overflow:auto;padding:16px}
+#log,form{max-width:860px;margin:auto}
+.msg{margin:0 0 16px}
+.msg b{display:block;font-size:12px;color:var(--mut)}
+.msg pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+.msg.bot pre{font:13px/1.55 ui-monospace,Consolas,monospace;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.err{color:var(--ng)}
+form{display:flex;gap:8px;align-items:flex-end}
+textarea{flex:1;min-width:0;resize:vertical}
+textarea,select,button,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+button{cursor:pointer;white-space:nowrap}
+#send{background:var(--acc);color:var(--on);border-color:var(--acc)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+label{font-size:13px;color:var(--mut)}
+input[type=number]{width:84px}
+</style></head><body>
+<header>
+  <h1>rust_coder チャット</h1>
+  <label>モデル <select id="model"><option value="latest">学習中（最新）</option><option value="base">学習前</option></select></label>
+  <label>使い方 <select id="mode"><option value="chat">会話</option><option value="code">コードの続き</option></select></label>
+  <label>最大トークン <input id="max" type="number" min="1" max="4096" value="256"></label>
+  <button id="clear" type="button">履歴を消す</button>
+  <span id="status" role="status"></span>
+</header>
+<main><div id="log"></div></main>
+<footer><form id="form">
+  <textarea id="text" rows="3" aria-label="入力" placeholder="例: 文字列を逆順にする Rust の関数を書いて"></textarea>
+  <button id="send">送信</button>
+</form></footer>
+<script>
+const $=s=>document.getElementById(s);
+const HINT={chat:"例: 文字列を逆順にする Rust の関数を書いて",code:"例: /// Reverses a string.\npub fn reverse(s: &str) -> String {"};
+let history=[],ctl=null;
+$("mode").onchange=()=>{$("text").placeholder=HINT[$("mode").value]};
+$("clear").onclick=()=>{if(ctl)ctl.abort();history=[];$("log").replaceChildren()};
+$("text").onkeydown=e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();$("form").requestSubmit()}};
+function add(who,text,cls){
+  const d=document.createElement("div"),b=document.createElement("b"),p=document.createElement("pre");
+  d.className="msg "+cls;b.textContent=who;p.textContent=text;d.append(b,p);$("log").append(d);
+  d.scrollIntoView({block:"end"});return p}
+async function status(){try{
+  const s=(await(await fetch("/v1/models")).json()).status;
+  if(!ctl)$("status").textContent=s.loaded?`読み込み済み（step ${s.step}）`:"待機中（最初の送信時に読み込む）";
+}catch{$("status").textContent="サーバーに接続できない"}}
+$("form").onsubmit=async e=>{
+  e.preventDefault();
+  if(ctl){ctl.abort();return}
+  const text=$("text").value;if(!text.trim())return;
+  const chat=$("mode").value==="chat",model=$("model").value,mine=history;
+  const body={model,stream:true,max_tokens:Number($("max").value)||256};
+  if(chat)body.messages=[...mine,{role:"user",content:text}];else body.prompt=text;
+  add("あなた",text,"you");$("text").value="";
+  const out=add(model==="base"?"学習前":"学習中（最新）","","bot");
+  ctl=new AbortController();$("send").textContent="停止";$("status").textContent="準備中…";
+  let got="";
+  try{
+    const r=await fetch(chat?"/v1/chat/completions":"/v1/completions",{method:"POST",signal:ctl.signal,headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    if(!r.ok)throw new Error((await r.json()).error.message);
+    const rd=r.body.pipeThrough(new TextDecoderStream()).getReader();let buf="";
+    for(;;){
+      const{value,done}=await rd.read();if(done)break;
+      buf+=value;const ev=buf.split("\n\n");buf=ev.pop();
+      for(const x of ev){
+        const d=x.slice(6);if(d==="[DONE]")continue;
+        const o=JSON.parse(d);if(o.error)throw new Error(o.error.message);
+        const c=o.choices[0];got+=(chat?c.delta.content:c.text)??"";
+        out.textContent=got;$("status").textContent="生成中…";out.parentNode.scrollIntoView({block:"end"})}}
+    if(!got)out.textContent="（空の返答）";
+  }catch(err){if(err.name!=="AbortError"){const p=add("エラー",err.message,"err");p.className="err"}}
+  if(chat&&got)mine.push({role:"user",content:text},{role:"assistant",content:got});
+  ctl=null;$("send").textContent="送信";status();
+};
+status();setInterval(status,15000);
+</script></body></html>

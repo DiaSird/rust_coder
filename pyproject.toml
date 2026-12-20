@@ -1,0 +1,23 @@
+# Tool settings only. Runtime dependencies: requirements.txt (installed in docker/train.Dockerfile).
+# Local tooling: uv venv --python 3.11 .venv && uv pip install --python .venv torch \
+#   --index-url https://download.pytorch.org/whl/cpu && uv pip install --python .venv -r requirements.txt
+[project]
+name = "rust-coder"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+extend-exclude = "(data|runs|ckpt|outputs|lightning_logs)/"
+
+[tool.pyright]
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"
+extraPaths = ["eval"]
+exclude = ["data", "runs", "ckpt", "outputs", "lightning_logs", ".venv", "**/__pycache__"]
+typeCheckingMode = "standard"
+
+[tool.pytest.ini_options]
+markers = ["docker: needs the Docker sandbox image"]

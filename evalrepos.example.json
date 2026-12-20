@@ -1,0 +1,25 @@
+{
+  "repos": {
+    "my_repo": {
+      "path": "/path/to/my_repo",
+      "exclude": [
+        "xtask"
+      ],
+      "drop_members": [
+        "gui/app"
+      ]
+    }
+  },
+  "exclude_path_patterns": [
+    "/gui/",
+    "/xtask"
+  ],
+  "exclude_name_patterns": [
+    "gui",
+    "egui",
+    "tauri",
+    "freya",
+    "overlay"
+  ],
+  "_comment": "exclude: crates to skip. drop_members: workspace members removed from the copy before `cargo vendor` (e.g. GUI crates with unreachable git dependencies)"
+}

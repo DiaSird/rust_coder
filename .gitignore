@@ -1,0 +1,46 @@
+# ---- Secrets: never commit ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+credentials*.json
+secrets*.json
+secrets*.yaml
+*.secret
+.netrc
+.huggingface/
+hf_token*
+.git-credentials
+
+# Machine-specific settings (local paths of the evaluation repositories)
+evalrepos.json
+configs/*_local.yaml
+
+# ---- Generated ----
+# Training checkpoints, exported models, caches
+ckpt/
+outputs/
+lightning_logs/
+checkpoints/
+*.ckpt
+*.safetensors
+*.bin
+# Datasets and evaluation results (may contain code from the evaluation repositories)
+data/
+runs/
+
+# Python / tools
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.token-optimizer/
+
+# Editor and local tool settings
+.vscode/
+.claude/
+*.tmp

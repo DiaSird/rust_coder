@@ -1,0 +1,61 @@
+# Stage 2: instruction tuning (SFT) on top of the merged CPT model.
+# Usage:
+#   python train.py export --ckpt ckpt/cpt_qwen35_0.8b/.../last.ckpt --out outputs/export/cpt
+#   python train.py fit -c configs/sft_qwen35_0.8b.yaml
+# Rejection-sampling data (eval/rust_verifier.py sample -> accepted.jsonl) has the
+# same instruction / response columns: add it to train_files for later rounds.
+seed_everything: 42
+
+trainer:
+  accelerator: auto
+  devices: 1
+  precision: bf16-true
+  max_epochs: 1
+  accumulate_grad_batches: 32
+  gradient_clip_val: 1.0
+  log_every_n_steps: 1
+  val_check_interval: 0.25
+  limit_val_batches: 200
+  default_root_dir: ckpt/sft_qwen35_0.8b
+  callbacks:
+    - class_path: utils.callbacks.ProgressLog
+      init_args:
+        mode: sft
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        dirpath: ckpt/sft_qwen35_0.8b/checkpoints
+        monitor: val/loss
+        save_top_k: 2
+        filename: "{step:06d}-{val/loss:.3f}"
+        auto_insert_metric_name: false
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        dirpath: ckpt/sft_qwen35_0.8b/checkpoints
+        every_n_train_steps: 100
+        save_top_k: 1
+        save_last: true
+        filename: "step{step:06d}"
+        auto_insert_metric_name: false
+
+model:
+  model_name: outputs/export/cpt
+  lora_r: 64
+  lora_alpha: 128
+  lr: 1.0e-4
+  warmup_ratio: 0.03
+  optimizer: paged_adamw_8bit
+
+data:
+  mode: sft
+  # Implementer role: skeleton (todo!() bodies) -> filled code, human-written only.
+  # Built by `python -m dataloaders.skeleton --to_sft data/skeleton` and
+  # `python -m dataloaders.crates to_sft`. Pairs longer than seq_len are dropped.
+  train_files:
+    - data/skeleton/implementer.jsonl
+    - data/crates/implementer.jsonl
+  val_fraction: 0.01
+  prompt_field: instruction
+  response_field: response
+  seq_len: 4096
+  batch_size: 1
+  num_workers: 2

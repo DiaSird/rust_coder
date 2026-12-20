@@ -1,0 +1,11 @@
+# Keep secrets and large generated folders out of the build context.
+.env
+.env.*
+.git
+ckpt
+outputs
+lightning_logs
+data
+runs
+.venv
+**/__pycache__

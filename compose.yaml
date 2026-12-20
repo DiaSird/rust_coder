@@ -1,0 +1,47 @@
+# Build:  docker compose build
+# Shell:  docker compose run --rm train bash
+# Train:  docker compose run --rm train python train.py fit -c configs/cpt_qwen35_0.8b.yaml
+services:
+  # Image for the isolated verifier. Containers are started on demand by eval/sandbox.py
+  # with --network none / --read-only / --cap-drop ALL; this entry only builds the image.
+  sandbox:
+    image: rust-coder-sandbox
+    build:
+      context: docker
+      dockerfile: sandbox.Dockerfile
+    profiles: ["build-only"]
+
+  train:
+    image: rust-coder-train
+    build:
+      context: .
+      dockerfile: docker/train.Dockerfile
+      args:
+        WITH_FLA: "1"
+    gpus: all
+    shm_size: 4g
+    # Resource budget: leave ~2 GB of the 15.4 GB RAM to Windows and other apps.
+    mem_limit: 13g
+    memswap_limit: 13g
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      # Datasets live in the workspace (git-ignored), not in the image.
+      - ./data:/workspace/data
+      # Model weights live on the large F: drive (override with HF_MODEL_CACHE)
+      - ${HF_MODEL_CACHE:-F:/Soft/Python/hf-cache}:/cache/hf
+      # Lets this container start sandbox containers on the host daemon.
+      # Note: socket access is root-equivalent on the Docker host; only trusted code runs here.
+      - /var/run/docker.sock:/var/run/docker.sock
+    # Secrets (HF_TOKEN) come from .env, which is git-ignored (template: .env.example).
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Hugging Face dataset downloads / cache -> workspace data/ (models stay in HF_MODEL_CACHE)
+      HF_DATASETS_CACHE: /workspace/data/.cache/datasets
+      # VRAM cap for train.py (6 GB GPU: 1 GB stays free for the browser / other apps)
+      RUST_CODER_MAX_VRAM_GB: "5"
+      RV_BACKEND: docker
+      RV_WORKERS: "4"
+

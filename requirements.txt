@@ -1,0 +1,14 @@
+# Training / generation dependencies (installed in docker/train.Dockerfile).
+# torch comes from the base image (pytorch/pytorch, CUDA 12.8).
+pytorch-lightning>=2.5
+jsonargparse[signatures]>=4.35
+transformers>=4.57
+peft>=0.17
+trl>=0.23
+datasets>=4.0
+accelerate>=1.10
+bitsandbytes>=0.47
+pyyaml>=6
+
+# Development only.
+pytest>=8
