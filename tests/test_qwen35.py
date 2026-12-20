@@ -1,6 +1,7 @@
 """models/qwen35 must compute exactly what the reference (transformers) model computes."""
 
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 import pytest
@@ -288,3 +289,16 @@ def test_batched_answers_equal_single_ones(pair):
     batch = complete(model, tok, prompts, 12)
     assert batch == [complete(model, tok, [prompt], 12)[0] for prompt in prompts]
     assert len(set(batch)) > 1
+
+
+def test_a_runaway_line_stops_only_that_answer():
+    import torch
+
+    from eval.hf_types import runaway_stop
+
+    tok = cast("PreTrainedTokenizerBase", _Words())
+    stop = cast("Callable[..., torch.Tensor]", runaway_stop(tok, start=1, max_line=20))
+    looping = torch.tensor([[9] + [11] * 30])  # "11 11 11 ..." without a line break
+    short = torch.tensor([[9] + [11] * 3])
+    assert stop(looping, None).tolist() == [True]
+    assert stop(short, None).tolist() == [False]

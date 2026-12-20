@@ -63,9 +63,11 @@ def sft_example(
 ) -> dict[str, list[int]]:
     """One instruction / response pair -> input_ids and labels (prompt masked).
 
+    An optional ``context`` column holds the messages between the two, for example a wrong
+    answer and the compiler error that the response fixes. They are part of the masked prompt.
     Pairs longer than ``seq_len`` come back empty and are filtered out.
     """
-    msgs = [{"role": "user", "content": example[prompt_field]}]
+    msgs = [{"role": "user", "content": example[prompt_field]}, *(example.get("context") or [])]
     # Same prompt as in serve/chat.py and eval/agent_eval.py: the answer follows an empty
     # thinking block. Without the flag, Qwen3.5 leaves an open "<think>" before the answer.
     prompt = tokenizer.apply_chat_template(

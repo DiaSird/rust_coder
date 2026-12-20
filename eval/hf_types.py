@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 if TYPE_CHECKING:
     import torch
-    from torch import Tensor
+    from torch import BoolTensor, LongTensor, Tensor
     from transformers import PreTrainedTokenizerBase
 
 
@@ -72,6 +72,34 @@ def load_checkpoint(path: Path, load_in_4bit: bool) -> tuple[GeneratingModel, st
     return as_generating(module.peft), module.model_name
 
 
+MAX_LINE = 400  # characters; rustfmt keeps lines near 100
+
+
+def runaway_stop(tok: PreTrainedTokenizerBase, start: int, max_line: int = MAX_LINE) -> object:
+    """Stops an answer whose current line grows past ``max_line`` characters.
+
+    Such a line is a loop (``_or_eof_or_eof...``) that would otherwise run to the token limit.
+    """
+    import torch
+    from transformers import StoppingCriteria
+
+    class RunawayLine(StoppingCriteria):
+        def __call__(
+            self, input_ids: LongTensor, scores: tuple[Tensor] | None, **_: object
+        ) -> BoolTensor:
+            done = []
+            for row in input_ids:
+                # A token has at least one character, so max_line tokens hold the whole line.
+                text = str(
+                    tok.decode(row[max(start, len(row) - max_line) :], skip_special_tokens=True)
+                )
+                done.append(len(text.rsplit("\n", 1)[-1]) > max_line)
+
+            return cast("BoolTensor", torch.tensor(done, device=input_ids.device))
+
+    return RunawayLine()
+
+
 def complete(
     model: GeneratingModel,
     tok: PreTrainedTokenizerBase,
@@ -103,6 +131,11 @@ def complete(
         "pad_token_id": pad,
         "eos_token_id": [end, pad] if isinstance(end, int) else pad,
     }
+    if "stopping_criteria" not in options:
+        from transformers import StoppingCriteriaList
+
+        settings["stopping_criteria"] = StoppingCriteriaList([runaway_stop(tok, width)])
+
     with torch.no_grad():
         out = model.generate(input_ids.to(model.device), **(settings | options))
 

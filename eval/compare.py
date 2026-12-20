@@ -17,7 +17,6 @@ import json
 import sys
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 
@@ -56,15 +55,18 @@ def run(path: Path, prompts: dict[str, str], batch: int, answer: Answer, row: Ca
         print(f"{path.name}: {at + len(names)}/{len(todo)} in {minutes:.1f} min", flush=True)
 
 
-def generate_all(generator: Generator, name: str, batch: int, crates: int) -> None:
+def stages(generator: Generator, name: str, batch: int, crates: int) -> list[Callable[[], None]]:
+    """The three benchmarks of one model, in the order they are run."""
     tasks = {task.name: task.prompt for task in task_eval.load_tasks()}
-    run(
-        task_eval.paths(name)[0],
-        tasks,
-        batch,
-        generator,
-        lambda task, text: {"name": task, "sample": 0, "answer": text},
-    )
+
+    def hidden_tests() -> None:
+        run(
+            task_eval.paths(name)[0],
+            tasks,
+            batch,
+            generator,
+            lambda task, text: {"name": task, "sample": 0, "answer": text},
+        )
 
     problems = {p["name"]: p for p in load_problems("humaneval", None)}
 
@@ -85,25 +87,30 @@ def generate_all(generator: Generator, name: str, batch: int, crates: int) -> No
         kept = {key: p[key] for key in ("name", "prompt", "tests", "stop_tokens")}
         return kept | {"completions": [truncate(text, stops)], "model": name, "temperature": 0.0}
 
-    run(
-        ROOT / "runs" / "multiple" / f"{name}.completions.jsonl",
-        {n: p["prompt"] for n, p in problems.items()},
-        batch * 2,  # short answers
-        continue_code,
-        problem_row,
-    )
+    def humaneval() -> None:
+        run(
+            ROOT / "runs" / "multiple" / f"{name}.completions.jsonl",
+            {n: p["prompt"] for n, p in problems.items()},
+            batch * 2,  # short answers
+            continue_code,
+            problem_row,
+        )
 
     specs = {
         crate["name"]: CODER_PROMPT.format(spec=crate["spec"], libraries=STD_ONLY)
         for crate in agent_eval._crates(crates)
     }
-    run(
-        agent_eval.paths(name)[0],
-        specs,
-        batch,
-        generator,
-        lambda crate, text: {"name": crate, "crate": text},
-    )
+
+    def unseen_crates() -> None:
+        run(
+            agent_eval.paths(name)[0],
+            specs,
+            batch,
+            generator,
+            lambda crate, text: {"name": crate, "crate": text},
+        )
+
+    return [hidden_tests, humaneval, unseen_crates]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -111,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--name", required=True, help="name of the trained model in the results")
     ap.add_argument("--batch_size", type=int, default=4)
-    ap.add_argument("--crates", type=int, default=20, help="number of unseen crates")
+    ap.add_argument("--crates", type=int, default=10, help="number of unseen crates")
     ap.add_argument("--max_new_tokens", type=int, default=4096)
     args = ap.parse_args(argv)
 
@@ -119,9 +126,13 @@ def main(argv: list[str] | None = None) -> int:
 
     generator = Generator(args.name, args.ckpt, True, args.max_new_tokens)
     peft = cast(PeftModel, generator.model)
-    for name, lora in ((args.name, nullcontext()), ("base", peft.disable_adapter())):
-        with lora:
-            generate_all(generator, name, args.batch_size, args.crates)
+    trained = stages(generator, args.name, args.batch_size, args.crates)
+    base = stages(generator, "base", args.batch_size, args.crates)
+    # Both models per benchmark, so that a cut-short run still gives a fair comparison.
+    for after, before in zip(trained, base):
+        after()
+        with peft.disable_adapter():
+            before()
 
     return 0
 
