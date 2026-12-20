@@ -1,8 +1,8 @@
 """
-検証器・評価のテスト
+Tests of the verifier and the evaluation
 
-  pytest tests                    # Docker サンドボックス（要 rust-coder-sandbox イメージ）
-  RV_BACKEND=local pytest tests   # ホストの rustc で実行（隔離テストはスキップ）
+  pytest tests                    # Docker sandbox (needs the rust-coder-sandbox image)
+  RV_BACKEND=local pytest tests   # the host's rustc (skips the isolation tests)
 """
 
 import os
@@ -32,24 +32,24 @@ def _docker_ready():
 
 needs_backend = pytest.mark.skipif(
     (DOCKER and not _docker_ready()) or (not DOCKER and not shutil.which("rustc")),
-    reason="サンドボックス（Docker イメージ or rustc）が無い",
+    reason="no sandbox (Docker image or rustc)",
 )
 docker_only = pytest.mark.skipif(
-    not (DOCKER and _docker_ready()), reason="Docker サンドボックス専用"
+    not (DOCKER and _docker_ready()), reason="only for the Docker sandbox"
 )
 
 
 # ---------------------------------------------------------------------------
-# 純粋関数
+# Pure functions
 # ---------------------------------------------------------------------------
 def test_extract_code_picks_longest_block():
-    text = "説明\n```rust\nfn a() {}\n```\nほか\n```rust\nfn longer() -> i32 { 1 }\n```"
+    text = "Text\n```rust\nfn a() {}\n```\nmore\n```rust\nfn longer() -> i32 { 1 }\n```"
     assert extract_code(text) == "fn longer() -> i32 { 1 }\n"
 
 
 def test_extract_code_plain_and_none():
     assert extract_code("fn f() {}") == "fn f() {}"
-    assert extract_code("コードなし") is None
+    assert extract_code("no code") is None
 
 
 def test_truncate_stop_tokens():
@@ -67,7 +67,7 @@ def test_pass_at_k():
 
 
 # ---------------------------------------------------------------------------
-# 報酬（lib + #[cfg(test)]）
+# Rewards (lib + #[cfg(test)])
 # ---------------------------------------------------------------------------
 GCD = "pub fn gcd(a: u64, b: u64) -> u64 { if b == 0 { a } else { gcd(b, a % b) } }"
 GCD_TESTS = (
@@ -88,7 +88,7 @@ def test_reward_compile_error():
 
 @needs_backend
 def test_reward_check_only_with_clippy_warning():
-    # needless_return は clippy 警告 → 0.2、テスト不合格
+    # needless_return is a clippy warning -> 0.2, the tests fail
     code = "pub fn gcd(a: u64, _b: u64) -> u64 { return a; }"
     r, _ = verify(code, GCD_TESTS)
     assert r == 0.2
@@ -102,7 +102,7 @@ def test_reward_clippy_clean_but_tests_fail():
 
 @needs_backend
 def test_reward_private_fn_not_penalized():
-    # 非 pub 関数の dead_code 警告では減点しない
+    # A dead_code warning for a private function costs nothing
     assert verify("fn helper() -> u8 { 1 }")[0] == 0.3
 
 
@@ -110,14 +110,14 @@ def test_reward_private_fn_not_penalized():
 def test_trl_reward_parallel():
     comps = [
         f"```rust\n{GCD}\n```",
-        "壊れた出力",
+        "broken output",
         [{"role": "assistant", "content": f"```rust\n{GCD}\n```"}],
     ]
     assert trl_reward(None, comps, [GCD_TESTS] * 3) == [1.0, 0.0, 1.0]
 
 
 # ---------------------------------------------------------------------------
-# MultiPL-E 形式（main 付きプログラム）
+# MultiPL-E form (programs with main)
 # ---------------------------------------------------------------------------
 PROMPT = "fn add(a: i32, b: i32) -> i32 {\n"
 TESTS = "}\n\nfn main() {\n    let candidate = add;\n    assert_eq!(candidate(2, 3), 5);\n}\n"
@@ -148,7 +148,7 @@ def test_program_infinite_loop_is_killed():
 
 
 # ---------------------------------------------------------------------------
-# 隔離（Docker のみ）
+# Isolation (Docker only)
 # ---------------------------------------------------------------------------
 def _run_main(body: str):
     return verify_program("fn main() {\n" + body + "\n}\n", timeout=10)
@@ -184,10 +184,10 @@ def test_isolation_runs_as_non_root():
 
 @docker_only
 def test_isolation_leftover_processes_are_killed():
-    # バックグラウンドで sleep を残して終了 → ジョブ後の掃除で消えているはず
+    # Leaves a sleep in the background; the cleanup after the job must remove it
     status, _ = _run_main('std::process::Command::new("sleep").arg("300").spawn().unwrap();')
     assert status == "OK"
-    # runner (uid 10001) のプロセスを全コンテナで数える（exec したシェルと外側の timeout は除く）
+    # Count the processes of runner (uid 10001) in all containers, except the shell and its timeout
     script = (
         'n=0; for d in /proc/[0-9]*; do [ "$(stat -c %u $d)" = 10001 ] && '
         '[ "${d#/proc/}" != "$$" ] && [ "${d#/proc/}" != "$PPID" ] && n=$((n+1)); done; echo $n'

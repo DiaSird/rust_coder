@@ -1,19 +1,19 @@
 """
-Rust コードを隔離環境でコンパイル・実行するバックエンド（標準ライブラリのみ）
+Backends that compile and run Rust code in isolation (standard library only)
 
-  DockerBackend : ネットワーク遮断した常駐コンテナに `docker exec` でジョブを流す（推奨）
-  LocalBackend  : ホストの rustc を直接使う（隔離なし。既に隔離環境の中にいる場合だけ使う）
+  DockerBackend : sends jobs with `docker exec` to running containers without network (recommended)
+  LocalBackend  : uses the host's rustc (no isolation; only inside an already isolated system)
 
-cargo は使わず rustc / clippy-driver を直接呼ぶ。
-  - CARGO_HOME への書き込みやターゲットディレクトリのロック競合が無い
-  - 1ジョブ = 1ディレクトリなので並列化が安全
+Calls rustc / clippy-driver directly instead of cargo:
+  - no writes to CARGO_HOME and no lock on the target folder
+  - one job = one folder, so jobs can run in parallel
 
-環境変数:
-  RV_BACKEND        docker | local          (既定: docker)
-  RV_IMAGE          サンドボックスイメージ   (既定: rust-coder-sandbox)
-  RV_WORKERS        並列コンテナ数           (既定: 4)
-  RV_MEMORY         コンテナあたりメモリ上限 (既定: 2g)
-  RV_CPUS           コンテナあたりCPU上限    (既定: 2)
+Environment variables:
+  RV_BACKEND        docker | local            (default: docker)
+  RV_IMAGE          sandbox image             (default: rust-coder-sandbox)
+  RV_WORKERS        parallel containers       (default: 4)
+  RV_MEMORY         memory limit per container (default: 2g)
+  RV_CPUS           CPU limit per container   (default: 2)
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ IMAGE = os.environ.get("RV_IMAGE", "rust-coder-sandbox")
 class StepResult:
     ok: bool
     returncode: int
-    output: str  # stdout + stderr（末尾 MAX_LOG 文字）
+    output: str  # stdout + stderr (last MAX_LOG characters)
     timed_out: bool = False
 
 
@@ -54,14 +54,14 @@ def _tail(s: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# コンパイル・実行手順（バックエンド共通）
+# Commands for compiling and running (same for all backends)
 # ---------------------------------------------------------------------------
 def rustc_cmd(src: str, out: str, *extra: str) -> list[str]:
     return ["rustc", "--edition", EDITION, "-A", "warnings", *extra, src, "-o", out]
 
 
 def check_cmd(src: str) -> list[str]:
-    # --emit=metadata = cargo check 相当（コード生成をしないので速い）
+    # --emit=metadata is like cargo check (fast, generates no code)
     return [
         "rustc",
         "--edition",
@@ -78,7 +78,7 @@ def check_cmd(src: str) -> list[str]:
 
 
 def clippy_cmd(src: str) -> list[str]:
-    # dead_code は「pub でない関数を書いただけ」で出るので除外
+    # dead_code appears for every function that is not pub, so leave it out
     return [
         "clippy-driver",
         "--edition",
@@ -97,7 +97,7 @@ def clippy_cmd(src: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Docker バックエンド
+# Docker backend
 # ---------------------------------------------------------------------------
 class _Container:
     def __init__(self, image: str, memory: str, cpus: str, restart_every: int):
@@ -144,8 +144,8 @@ class _Container:
 
         if r.returncode != 0:
             raise RuntimeError(
-                f"サンドボックス起動失敗: {r.stderr.strip()}\n"
-                f"イメージ未作成なら: docker build -t {self.image} -f docker/sandbox.Dockerfile docker"
+                f"cannot start the sandbox: {r.stderr.strip()}\n"
+                f"To build the image: docker build -t {self.image} -f docker/sandbox.Dockerfile docker"
             )
 
         self.jobs = 0
@@ -164,8 +164,8 @@ class _Container:
         stdin: bytes | None = None,
         timeout: int = 60,
     ) -> StepResult:
-        # docker exec のクライアントを殺してもコンテナ内のプロセスは止まらない。
-        # → コンテナ内の timeout -s KILL で確実に止める。外側の timeout は保険。
+        # Killing the docker exec client does not stop the process in the container,
+        # so timeout -s KILL inside the container stops it. The outer timeout is a fallback.
         inner = ["timeout", "-s", "KILL", str(timeout), *argv]
         cmd = ["docker", "exec", "-i", "-u", user, "-w", workdir, self.name, *inner]
         try:
@@ -183,7 +183,7 @@ class _Container:
         )
 
     def run_job(self, files: dict[str, str], steps, timeout: int) -> list[StepResult]:
-        if self.jobs >= self.restart_every:  # 長時間の汚染を避けるため定期的に作り直す
+        if self.jobs >= self.restart_every:  # start fresh now and then to drop leftovers
             self.stop()
             self.start()
 
@@ -203,14 +203,14 @@ class _Container:
         )
         if not up.ok:
             if self._alive():
-                raise RuntimeError(f"ファイル転送失敗: {up.output}")
+                raise RuntimeError(f"file transfer failed: {up.output}")
 
-            self.start()  # コンテナが落ちていたら作り直して1回だけ再試行
+            self.start()  # the container has died: create it again and retry once
             up = self.exec(
                 ["sh", "-c", f"mkdir -p {job} && tar -x -C {job}"], stdin=buf.getvalue(), timeout=30
             )
             if not up.ok:
-                raise RuntimeError(f"ファイル転送失敗: {up.output}")
+                raise RuntimeError(f"file transfer failed: {up.output}")
 
         results = []
         try:
@@ -220,7 +220,7 @@ class _Container:
 
                 results.append(self.exec(step, workdir=job, timeout=timeout))
         finally:
-            # 残ったプロセス（fork したまま終わった等）を全部殺してから掃除
+            # Kill what is left (e.g. forked processes) before cleaning up
             self.exec(["sh", "-c", "kill -9 -1 2>/dev/null; true"], timeout=10)
             self.exec(["rm", "-rf", job], timeout=30)
 
@@ -277,7 +277,7 @@ class DockerBackend:
 
 
 # ---------------------------------------------------------------------------
-# ローカルバックエンド（隔離なし）
+# Local backend (no isolation)
 # ---------------------------------------------------------------------------
 class LocalBackend:
     exe_suffix = ".exe" if os.name == "nt" else ""
@@ -322,7 +322,7 @@ _lock = threading.Lock()
 
 
 def get_backend():
-    """プロセス内で共有するバックエンド（初回呼び出し時にコンテナを起動）"""
+    """The backend shared within the process (the first call starts the containers)."""
     global _backend
     with _lock:
         if _backend is None:
@@ -335,7 +335,7 @@ def get_backend():
 def parallel_map(
     fn: Callable[[Item], Output], items: Iterable[Item], workers: int | None = None
 ) -> list[Output]:
-    """fn(item) を並列実行して順番通りに返す（スレッドはサブプロセス待ちだけなので GIL は問題にならない）"""
+    """Run fn(item) in parallel, results in order (threads only wait for subprocesses)."""
     workers = workers or get_backend().workers
     with ThreadPoolExecutor(workers) as ex:
         return list(ex.map(fn, items))

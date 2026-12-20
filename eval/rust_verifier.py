@@ -1,21 +1,21 @@
 """
-Rust 検証器: 隔離サンドボックスでコンパイル・テストして報酬を返す
-用途:
-  1) 評価        : python rust_verifier.py eval   --model M --problems p.jsonl
-  2) 棄却サンプリング: python rust_verifier.py sample --model M --problems p.jsonl -k 8 --out good.jsonl
-  3) GRPO の報酬関数: from rust_verifier import trl_reward  (TRL GRPOTrainer に渡す)
+Rust verifier: compile and test code in the isolated sandbox and return a reward
+Uses:
+  1) Evaluation         : python rust_verifier.py eval   --model M --problems p.jsonl
+  2) Rejection sampling : python rust_verifier.py sample --model M --problems p.jsonl -k 8 --out good.jsonl
+  3) GRPO reward        : from rust_verifier import trl_reward  (for the TRL GRPOTrainer)
 
-problems.jsonl の各行: {"prompt": "...課題文...", "tests": "#[cfg(test)] mod tests { ... }"}
+Each line of problems.jsonl: {"prompt": "...task...", "tests": "#[cfg(test)] mod tests { ... }"}
 
-報酬:
-  0.0  コード抽出失敗 / コンパイル不可
-  0.2  cargo check 成功
-  0.3  + clippy 警告なし
-  1.0  cargo test 全通過
+Rewards:
+  0.0  no code found / does not compile
+  0.2  cargo check passes
+  0.3  + no clippy warnings
+  1.0  all tests pass
 
-検証は sandbox.py 経由で、既定ではネットワーク遮断した Docker コンテナ内で行う。
-事前に: docker build -t rust-coder-sandbox -f docker/sandbox.Dockerfile docker
-RV_BACKEND=local にするとホストで直接実行する（隔離なし。既に隔離環境内にいる場合のみ）。
+Everything runs through sandbox.py, by default in a Docker container without network.
+First build it: docker build -t rust-coder-sandbox -f docker/sandbox.Dockerfile docker
+RV_BACKEND=local runs on the host instead (no isolation; only inside an already isolated system).
 """
 
 import argparse
@@ -37,9 +37,9 @@ def extract_code(text: str) -> str | None:
 
 
 def verify(code: str | None, tests: str = "", timeout: int = 60):
-    """(報酬, コンパイラ出力) を返す。出力は修正ループや失敗分析に使う
+    """Return (reward, compiler output). The output helps to fix the code or to study failures.
 
-    実行はサンドボックス（既定: ネットワーク遮断 Docker）。cargo ではなく rustc を直接使う。
+    Runs in the sandbox (default: Docker without network). Uses rustc directly, not cargo.
     """
     if not code:
         return 0.0, "no code"
@@ -49,7 +49,7 @@ def verify(code: str | None, tests: str = "", timeout: int = 60):
     st = {"reward": 0.0}
 
     def steps(res):
-        yield clippy_cmd("lib.rs")  # clippy が通れば check も通っている
+        yield clippy_cmd("lib.rs")  # clippy passing implies that check passes
         if res[-1].ok:
             st["reward"] = 0.3
         else:
@@ -72,14 +72,14 @@ def verify(code: str | None, tests: str = "", timeout: int = 60):
     if st["reward"] == 1.0:
         return 1.0, ""
 
-    # 失敗理由として最後に失敗したステップの出力を返す（clippy 失敗だけなら clippy の指摘）
+    # The output of the last failed step is the reason (only clippy failed: its remarks)
     fails = [r for r in res if not r.ok]
     return st["reward"], (fails[-1].output if fails else "")
 
 
 def verify_program(program: str, timeout: int = 30):
-    """MultiPL-E 形式: main 付きの完全なプログラムをコンパイルして実行。
-    返り値 (status, 出力)  status = OK | CompileError | RuntimeError | Timeout"""
+    """MultiPL-E form: compile and run a complete program with main.
+    Returns (status, output)  status = OK | CompileError | RuntimeError | Timeout"""
     be = get_backend()
     exe = "prog" + be.exe_suffix
 
@@ -100,7 +100,7 @@ def verify_program(program: str, timeout: int = 30):
 
 
 def trl_reward(prompts, completions, tests, **kwargs):
-    """TRL GRPOTrainer 用。データセットに tests 列を持たせること"""
+    """For the TRL GRPOTrainer. The dataset needs a tests column."""
 
     def one(ct):
         c, t = ct
@@ -157,7 +157,7 @@ def main():
         best = next((c for c, r in zip(cands, rewards) if r == 1.0), None)
         solved += best is not None
 
-        if fout and best:  # 合格解だけを次の SFT データにする（Expert Iteration）
+        if fout and best:  # only passing answers become the next SFT data (expert iteration)
             fout.write(
                 json.dumps({"instruction": p["prompt"], "response": best}, ensure_ascii=False)
                 + "\n"

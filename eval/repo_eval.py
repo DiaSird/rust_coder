@@ -1,18 +1,18 @@
 """
-実リポジトリを使った評価（関数本体を消してモデルに書かせ、そのリポジトリの cargo test で採点する）
+Evaluation on real repositories: remove function bodies, let the model write them, run the repository's cargo test
 
-  # 1) 準備: コピー → 依存の取得 → ネットワーク遮断でのベースライン cargo test
-  python eval/repo_eval.py prepare                 # evalrepos.json の全リポジトリ
-  python eval/repo_eval.py prepare --repo my_repo  # 1つだけ
+  # 1) Prepare: copy, fetch the dependencies, run the baseline cargo test without network
+  python eval/repo_eval.py prepare                 # every repository in evalrepos.json
+  python eval/repo_eval.py prepare --repo my_repo  # only one
 
-元のリポジトリは読むだけ（`git archive HEAD` で追跡ファイルを取り出すだけ）で、一切変更しない。
-コピーは Docker ボリューム rc-repo-<名前>、ビルド成果物は rc-target-<名前> に置く。
+The original repositories are only read (`git archive HEAD` extracts the tracked files), never changed.
+The copy is in the Docker volume rc-repo-<name>, build output in rc-target-<name>.
 
-ネットワークを使うのは `cargo vendor`（依存のダウンロードだけで build.rs は実行しない）のみ。
-ビルドとテストは --network none / --cap-drop ALL / 非 root で実行する。
+Only `cargo vendor` uses the network (it downloads dependencies and runs no build.rs).
+Builds and tests run with --network none / --cap-drop ALL as a non-root user.
 
-結果: runs/repo_eval/<名前>/baseline.json  （クレートごとの合否と、通ったテスト名の一覧）
-      runs/repo_eval/<名前>/baseline.<クレート>.log
+Results: runs/repo_eval/<name>/baseline.json  (per crate: pass or fail, names of the passing tests)
+         runs/repo_eval/<name>/baseline.<crate>.log
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def sh(argv, **kw):
 def docker(
     args, *, network=False, stdin=None, timeout=None, user=UID, cpus="12", memory="10g", caps=()
 ):
-    """使い捨てコンテナでコマンドを実行する"""
+    """Run a command in a throw-away container."""
     cmd = [
         "docker",
         "run",
@@ -96,10 +96,10 @@ def vols(name):
 
 # ---------------------------------------------------------------------------
 def copy_repo(name, path):
-    """元リポジトリの HEAD を Docker ボリュームへコピー（作業ツリーには触れない）"""
+    """Copy HEAD of the original repository to a Docker volume (the work tree stays untouched)."""
     marker = docker([*vols(name), IMAGE, "test", "-f", "/repo/.rc_copied"], user="0")
     if marker.returncode == 0:
-        print(f"[{name}] コピー済み")
+        print(f"[{name}] already copied")
         _own(name)
         return
 
@@ -108,9 +108,9 @@ def copy_repo(name, path):
         ["git", "-C", path, "archive", "--format=tar", "HEAD"], capture_output=True
     )
     if arch.returncode != 0:
-        sys.exit(f"[{name}] git archive 失敗: {arch.stderr.decode(errors='replace')}")
+        sys.exit(f"[{name}] git archive failed: {arch.stderr.decode(errors='replace')}")
 
-    # ボリュームは root 所有で作られるので、展開と所有者変更だけ root で行う（ネットワークなし）
+    # Volumes are created for root, so unpacking and chown run as root (without network)
     r = docker(
         [*vols(name), IMAGE, "sh", "-c", f"tar -x -C /repo && echo {head} > /repo/.rc_copied"],
         stdin=arch.stdout,
@@ -118,25 +118,25 @@ def copy_repo(name, path):
         caps=("CHOWN", "DAC_OVERRIDE", "FOWNER"),
     )
     if r.returncode != 0:
-        sys.exit(f"[{name}] 展開失敗: {r.stderr.decode(errors='replace')[-2000:]}")
+        sys.exit(f"[{name}] unpacking failed: {r.stderr.decode(errors='replace')[-2000:]}")
 
     _own(name)
-    print(f"[{name}] コピー完了 HEAD={head[:10]}  ({len(arch.stdout) / 2**20:.1f} MiB)")
+    print(f"[{name}] copied HEAD={head[:10]}  ({len(arch.stdout) / 2**20:.1f} MiB)")
 
 
 def _own(name):
-    """コピーとビルド先を非 root ユーザー（runner）の所有にする"""
+    """Give the copy and the build folder to the non-root user (runner)."""
     r = docker(
         [*vols(name), IMAGE, "chown", "-R", UID, "/repo", "/target"],
         user="0",
         caps=("CHOWN", "DAC_OVERRIDE", "FOWNER"),
     )
     if r.returncode != 0:
-        sys.exit(f"[{name}] chown 失敗: {r.stderr.decode(errors='replace')[-2000:]}")
+        sys.exit(f"[{name}] chown failed: {r.stderr.decode(errors='replace')[-2000:]}")
 
 
 def drop_members(name, members):
-    """コピー側のワークスペースから指定メンバーを外す（取得できない依存を持つ GUI など）"""
+    """Remove members from the copied workspace (e.g. a GUI with unavailable dependencies)."""
     for m in members:
         pat = m.replace("/", "\\/")
         r = docker(
@@ -150,21 +150,21 @@ def drop_members(name, members):
             ]
         )
         if r.returncode != 0:
-            sys.exit(f"[{name}] メンバー除外失敗 {m}: {r.stderr.decode(errors='replace')}")
+            sys.exit(f"[{name}] cannot remove member {m}: {r.stderr.decode(errors='replace')}")
 
     if members:
-        print(f"[{name}] ワークスペースから除外: {', '.join(members)}")
+        print(f"[{name}] removed from the workspace: {', '.join(members)}")
 
 
 def vendor(name, members_to_drop=()):
-    """依存クレートを vendor/ に取得（ネットワークあり。ダウンロードのみでビルドはしない）"""
+    """Fetch the dependencies into vendor/ (uses the network; downloads only, builds nothing)."""
     if docker([*vols(name), IMAGE, "test", "-f", "/repo/.rc_vendored"]).returncode == 0:
-        print(f"[{name}] vendor 済み")
+        print(f"[{name}] already vendored")
         return
 
     t = time.time()
     drop_members(name, members_to_drop)
-    # メンバーを外した場合は Cargo.lock から不要な依存を除く必要があるので --locked を付けない
+    # Without --locked: after removing members, Cargo.lock must drop unused dependencies
     locked = "" if members_to_drop else "--locked "
     r = docker(
         [
@@ -180,9 +180,9 @@ def vendor(name, members_to_drop=()):
     )
 
     if r.returncode != 0:
-        sys.exit(f"[{name}] cargo vendor 失敗:\n{r.stderr.decode(errors='replace')[-3000:]}")
+        sys.exit(f"[{name}] cargo vendor failed:\n{r.stderr.decode(errors='replace')[-3000:]}")
 
-    print(f"[{name}] vendor 完了 ({time.time() - t:.0f}s)")
+    print(f"[{name}] vendored ({time.time() - t:.0f}s)")
 
 
 def members(name, cfg_repo, cfg):
@@ -200,7 +200,7 @@ def members(name, cfg_repo, cfg):
         ]
     )
     if r.returncode != 0:
-        sys.exit(f"[{name}] cargo metadata 失敗:\n{r.stderr.decode(errors='replace')[-3000:]}")
+        sys.exit(f"[{name}] cargo metadata failed:\n{r.stderr.decode(errors='replace')[-3000:]}")
 
     meta = json.loads(r.stdout)
     keep, skipped = [], []
@@ -290,7 +290,7 @@ def prepare(args):
         vendor(name, rc.get("drop_members", []))
         keep, skipped = members(name, rc, cfg)
         print(
-            f"[{name}] テスト対象 {len(keep)} クレート / 除外 {len(skipped)}: "
+            f"[{name}] testing {len(keep)} crates / skipping {len(skipped)}: "
             + ", ".join(s["name"] for s in skipped),
             flush=True,
         )
@@ -318,7 +318,7 @@ def prepare(args):
 
             with open(
                 path, "w", encoding="utf-8", newline="\n"
-            ) as f:  # 1クレートごとに保存（再開可能）
+            ) as f:  # saved after every crate, so that the run can continue
                 json.dump(
                     {
                         "repo": name,
@@ -334,8 +334,8 @@ def prepare(args):
 
         ok = [r for r in results if r["status"] == "ok"]
         print(
-            f"[{name}] 全テスト合格 {len(ok)}/{len(results)} クレート, "
-            f"合格テスト計 {sum(len(r['passed']) for r in results)} 個",
+            f"[{name}] all tests pass in {len(ok)}/{len(results)} crates, "
+            f"{sum(len(r['passed']) for r in results)} passing tests in total",
             flush=True,
         )
 
@@ -348,10 +348,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prepare")
     p.add_argument("--repo", default=None)
-    p.add_argument(
-        "--timeout", type=int, default=3600, help="1クレートあたりの cargo test 秒数上限"
-    )
-    p.add_argument("--force", action="store_true", help="ベースラインを取り直す")
+    p.add_argument("--timeout", type=int, default=3600, help="seconds for cargo test per crate")
+    p.add_argument("--force", action="store_true", help="run the baseline again")
     a = ap.parse_args()
 
     if a.cmd == "prepare":
