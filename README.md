@@ -127,3 +127,8 @@ pytest tests
 
 Secrets (`.env`), machine-specific settings (`evalrepos.json`), data, checkpoints and results are
 git-ignored. Use `.env.example` and `evalrepos.example.json` as templates.
+
+## License
+
+The code is under the [MIT License](LICENSE). The model weights and the data sets are not
+included and keep their own licenses.
