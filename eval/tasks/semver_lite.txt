@@ -1,0 +1,224 @@
+=== spec.md ===
+# semver_lite
+
+Parse and compare semantic versions (SemVer 2.0.0). Crate name: `semver_lite`.
+
+```rust
+pub struct Version { pub major: u64, pub minor: u64, pub patch: u64, pub pre: Vec<String>, pub build: Vec<String> }
+pub enum ParseError { Empty, WrongPartCount, InvalidNumber(String), InvalidIdentifier(String) }
+```
+
+- `Version` implements `FromStr<Err = ParseError>`, `Display`, `Debug`, `Clone`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`. `ParseError` implements `Debug`, `Clone`, `PartialEq`, `Eq`, `Display` and `std::error::Error`.
+- The format is `MAJOR.MINOR.PATCH[-PRE][+BUILD]`; `PRE` and `BUILD` are dot-separated identifiers of ASCII letters, digits and hyphens.
+- An empty input gives `Empty`. A core that does not have exactly three parts gives `WrongPartCount`. A core part that is not a decimal `u64`, or has a leading zero, gives `InvalidNumber(part)`. An empty identifier, one with other characters, or a numeric `PRE` identifier with a leading zero gives `InvalidIdentifier(identifier)`. Leading zeros are allowed in `BUILD`.
+- Ordering follows SemVer: compare the core numerically; a version with `PRE` is lower than the same version without it; `PRE` identifiers are compared one by one, numeric ones numerically and lower than alphanumeric ones, which compare in ASCII order; if all are equal, the longer list is higher.
+- Build metadata is ignored by all comparisons, including `==`. `Display` writes the original text back.
+=== end ===
+=== hidden.rs ===
+use semver_lite::{ParseError, Version};
+
+fn v(s: &str) -> Version {
+    s.parse().unwrap()
+}
+
+#[test]
+fn parses_all_parts() {
+    let x = v("1.2.3-alpha.1+build.007");
+    assert_eq!((x.major, x.minor, x.patch), (1, 2, 3));
+    assert_eq!(x.pre, ["alpha", "1"]);
+    assert_eq!(x.build, ["build", "007"]);
+    assert_eq!(x.to_string(), "1.2.3-alpha.1+build.007");
+    assert_eq!(v("1.0.0+a-b").build, ["a-b"]);
+    assert_eq!(v("1.0.0--").pre, ["-"]);
+}
+
+#[test]
+fn orders_like_the_specification() {
+    let sorted = [
+        "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2",
+        "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1", "1.2.0", "1.10.0", "2.0.0",
+    ];
+    for pair in sorted.windows(2) {
+        assert!(v(pair[0]) < v(pair[1]), "{} < {}", pair[0], pair[1]);
+    }
+}
+
+#[test]
+fn ignores_build_metadata() {
+    assert_eq!(v("1.0.0+a"), v("1.0.0+b"));
+    assert_eq!(v("1.0.0+a").cmp(&v("1.0.0")), std::cmp::Ordering::Equal);
+}
+
+#[test]
+fn rejects_bad_input() {
+    let e = |s: &str| s.parse::<Version>().unwrap_err();
+    assert_eq!(e(""), ParseError::Empty);
+    assert_eq!(e("1.2"), ParseError::WrongPartCount);
+    assert_eq!(e("1.2.3.4"), ParseError::WrongPartCount);
+    assert_eq!(e("1.02.3"), ParseError::InvalidNumber("02".into()));
+    assert_eq!(e("1.x.3"), ParseError::InvalidNumber("x".into()));
+    assert_eq!(e("1.2.3-01"), ParseError::InvalidIdentifier("01".into()));
+    assert_eq!(e("1.2.3-a..b"), ParseError::InvalidIdentifier("".into()));
+    assert_eq!(e("1.2.3-a_b"), ParseError::InvalidIdentifier("a_b".into()));
+    assert_eq!(e("1.2.3+"), ParseError::InvalidIdentifier("".into()));
+    let _: &dyn std::error::Error = &e("");
+}
+=== end ===
+=== reference.rs ===
+//! Parse and compare semantic versions.
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::str::FromStr;
+
+/// A semantic version. Build metadata is ignored by comparisons.
+#[derive(Debug, Clone)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: Vec<String>,
+    pub build: Vec<String>,
+}
+
+/// Why a version could not be parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseError {
+    Empty,
+    WrongPartCount,
+    InvalidNumber(String),
+    InvalidIdentifier(String),
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(f, "empty version"),
+            Self::WrongPartCount => write!(f, "expected MAJOR.MINOR.PATCH"),
+            Self::InvalidNumber(part) => write!(f, "invalid number {part:?}"),
+            Self::InvalidIdentifier(part) => write!(f, "invalid identifier {part:?}"),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+fn is_numeric(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn has_leading_zero(s: &str) -> bool {
+    s.len() > 1 && s.starts_with('0')
+}
+
+fn number(part: &str) -> Result<u64, ParseError> {
+    let error = || ParseError::InvalidNumber(part.to_string());
+    if !is_numeric(part) || has_leading_zero(part) {
+        return Err(error());
+    }
+    part.parse().map_err(|_| error())
+}
+
+fn identifiers(text: &str, allow_leading_zeros: bool) -> Result<Vec<String>, ParseError> {
+    text.split('.')
+        .map(|id| {
+            let valid = !id.is_empty()
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && (allow_leading_zeros || !is_numeric(id) || !has_leading_zero(id));
+            if valid {
+                Ok(id.to_string())
+            } else {
+                Err(ParseError::InvalidIdentifier(id.to_string()))
+            }
+        })
+        .collect()
+}
+
+impl FromStr for Version {
+    type Err = ParseError;
+
+    fn from_str(s: &str) -> Result<Self, ParseError> {
+        if s.is_empty() {
+            return Err(ParseError::Empty);
+        }
+        let (rest, build) = match s.split_once('+') {
+            Some((rest, build)) => (rest, Some(build)),
+            None => (s, None),
+        };
+        let (core, pre) = match rest.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (rest, None),
+        };
+        let parts: Vec<&str> = core.split('.').collect();
+        let [major, minor, patch] = parts[..] else {
+            return Err(ParseError::WrongPartCount);
+        };
+        Ok(Self {
+            major: number(major)?,
+            minor: number(minor)?,
+            patch: number(patch)?,
+            pre: pre.map_or(Ok(Vec::new()), |p| identifiers(p, false))?,
+            build: build.map_or(Ok(Vec::new()), |b| identifiers(b, true))?,
+        })
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        if !self.pre.is_empty() {
+            write!(f, "-{}", self.pre.join("."))?;
+        }
+        if !self.build.is_empty() {
+            write!(f, "+{}", self.build.join("."))?;
+        }
+        Ok(())
+    }
+}
+
+fn compare_identifiers(a: &str, b: &str) -> Ordering {
+    match (is_numeric(a), is_numeric(b)) {
+        // No leading zeros, so the longer number is the larger one.
+        (true, true) => a.len().cmp(&b.len()).then_with(|| a.cmp(b)),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => a.cmp(b),
+    }
+}
+
+fn compare_pre(a: &[String], b: &[String]) -> Ordering {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        (false, false) => {}
+    }
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| compare_identifiers(x, y))
+        .find(|order| order.is_ne())
+        .unwrap_or_else(|| a.len().cmp(&b.len()))
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| compare_pre(&self.pre, &other.pre))
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Version {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Version {}
+=== end ===

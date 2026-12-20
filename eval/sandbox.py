@@ -28,8 +28,13 @@ import tarfile
 import tempfile
 import threading
 import uuid
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import TypeVar
+
+Item = TypeVar("Item")
+Output = TypeVar("Output")
 
 MAX_LOG = 4000
 EDITION = "2021"
@@ -327,7 +332,9 @@ def get_backend():
         return _backend
 
 
-def parallel_map(fn, items, workers: int | None = None):
+def parallel_map(
+    fn: Callable[[Item], Output], items: Iterable[Item], workers: int | None = None
+) -> list[Output]:
     """fn(item) を並列実行して順番通りに返す（スレッドはサブプロセス待ちだけなので GIL は問題にならない）"""
     workers = workers or get_backend().workers
     with ThreadPoolExecutor(workers) as ex:

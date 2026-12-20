@@ -1,0 +1,207 @@
+=== spec.md ===
+# topo_lite
+
+Order tasks by their dependencies. Crate name: `topo_lite`.
+
+```rust
+impl Graph {                                                     // also Debug, Clone, Default
+    pub fn new() -> Self;
+    pub fn add_task(&mut self, name: &str);                      // no effect if it exists
+    pub fn add_dependency(&mut self, task: &str, depends_on: &str); // adds missing tasks
+    pub fn order(&self) -> Result<Vec<String>, CycleError>;
+    pub fn levels(&self) -> Result<Vec<Vec<String>>, CycleError>;
+}
+pub struct CycleError { pub cycle: Vec<String> }
+```
+
+- `order` lists every task after all its dependencies. When several tasks are possible next, the alphabetically smallest one comes first.
+- `levels` groups the tasks that can run at the same time: level 0 has no dependencies, every other task is one level after its highest dependency. Each level is sorted alphabetically.
+- `CycleError` implements `Debug`, `Clone`, `PartialEq`, `Display` and `std::error::Error`. `cycle` contains the tasks of one cycle, each once, where each task depends on the next one and the last one depends on the first. A task that depends on itself is a cycle of length 1.
+- Adding the same dependency twice has no further effect. Chains of 100,000 tasks must work without a stack overflow.
+=== end ===
+=== hidden.rs ===
+use topo_lite::Graph;
+
+fn graph(edges: &[(&str, &str)]) -> Graph {
+    let mut g = Graph::new();
+    for (task, on) in edges {
+        g.add_dependency(task, on);
+    }
+    g
+}
+
+#[test]
+fn orders_by_dependency_then_name() {
+    let g = graph(&[("app", "lib"), ("app", "fmt"), ("lib", "core"), ("fmt", "core"), ("app", "lib")]);
+    assert_eq!(g.order().unwrap(), ["core", "fmt", "lib", "app"]);
+    // "a" becomes possible only after "z", and then comes before the rest.
+    let mut g = graph(&[("a", "b"), ("y", "x")]);
+    g.add_task("c");
+    g.add_task("c");
+    assert_eq!(g.order().unwrap(), ["b", "a", "c", "x", "y"]);
+    assert!(Graph::new().order().unwrap().is_empty());
+}
+
+#[test]
+fn groups_into_levels() {
+    let mut g = graph(&[("d", "b"), ("d", "a"), ("b", "a"), ("c", "a"), ("e", "d")]);
+    g.add_task("z");
+    let want = [vec!["a", "z"], vec!["b", "c"], vec!["d"], vec!["e"]];
+    assert_eq!(g.levels().unwrap(), want);
+    assert!(Graph::default().levels().unwrap().is_empty());
+}
+
+#[test]
+fn reports_a_real_cycle() {
+    let edges = [("a", "b"), ("b", "c"), ("c", "d"), ("d", "b"), ("x", "a"), ("d", "q"), ("a", "q")];
+    let g = graph(&edges);
+    for cycle in [g.order().unwrap_err().cycle, g.levels().unwrap_err().cycle] {
+        assert_eq!(cycle.len(), 3);
+        for (i, task) in cycle.iter().enumerate() {
+            let next = &cycle[(i + 1) % cycle.len()];
+            assert!(edges.contains(&(task.as_str(), next.as_str())), "{cycle:?}");
+        }
+    }
+    let error = graph(&[("s", "s")]).order().unwrap_err();
+    assert_eq!(error.cycle, ["s"]);
+    let _: &dyn std::error::Error = &error;
+    assert!(!error.to_string().is_empty());
+}
+
+#[test]
+fn handles_long_chains() {
+    let mut g = Graph::new();
+    for i in 0..100_000 {
+        g.add_dependency(&format!("t{:06}", i + 1), &format!("t{i:06}"));
+    }
+    assert_eq!(g.order().unwrap().len(), 100_001);
+    assert_eq!(g.levels().unwrap().len(), 100_001);
+    g.add_dependency("t000000", "t100000");
+    assert_eq!(g.order().unwrap_err().cycle.len(), 100_001);
+}
+=== end ===
+=== reference.rs ===
+//! Order tasks by their dependencies.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// Tasks and their dependencies.
+#[derive(Debug, Clone, Default)]
+pub struct Graph {
+    dependencies: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Tasks that depend on each other: each one on the next, the last one on the first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CycleError {
+    pub cycle: Vec<String>,
+}
+
+impl fmt::Display for CycleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "circular dependency: {}", self.cycle.join(" -> "))
+    }
+}
+
+impl std::error::Error for CycleError {}
+
+impl Graph {
+    /// A graph without tasks.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a task without dependencies.
+    pub fn add_task(&mut self, name: &str) {
+        self.dependencies.entry(name.to_string()).or_default();
+    }
+
+    /// Makes `task` depend on `depends_on`.
+    pub fn add_dependency(&mut self, task: &str, depends_on: &str) {
+        self.add_task(depends_on);
+        self.dependencies
+            .entry(task.to_string())
+            .or_default()
+            .insert(depends_on.to_string());
+    }
+
+    /// All tasks, each after its dependencies; otherwise in alphabetical order.
+    pub fn order(&self) -> Result<Vec<String>, CycleError> {
+        Ok(self.sorted()?.into_iter().map(String::from).collect())
+    }
+
+    /// Tasks grouped by the length of their longest dependency chain.
+    pub fn levels(&self) -> Result<Vec<Vec<String>>, CycleError> {
+        let mut level_of: BTreeMap<&str, usize> = BTreeMap::new();
+        for task in self.sorted()? {
+            let level = self.dependencies[task]
+                .iter()
+                .map(|d| level_of[d.as_str()] + 1)
+                .max()
+                .unwrap_or(0);
+            level_of.insert(task, level);
+        }
+        let mut levels: Vec<Vec<String>> = Vec::new();
+        // In alphabetical order, so every level is sorted.
+        for (task, level) in level_of {
+            if levels.len() <= level {
+                levels.resize_with(level + 1, Vec::new);
+            }
+            levels[level].push(task.to_string());
+        }
+        Ok(levels)
+    }
+
+    fn sorted(&self) -> Result<Vec<&str>, CycleError> {
+        let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut open: BTreeMap<&str, usize> = BTreeMap::new();
+        for (task, dependencies) in &self.dependencies {
+            open.insert(task, dependencies.len());
+            for dependency in dependencies {
+                users.entry(dependency).or_default().push(task);
+            }
+        }
+        let mut ready: BTreeSet<&str> = open
+            .iter()
+            .filter(|(_, count)| **count == 0)
+            .map(|(task, _)| *task)
+            .collect();
+        let mut order = Vec::with_capacity(open.len());
+        while let Some(task) = ready.pop_first() {
+            open.remove(task);
+            order.push(task);
+            for user in users.get(task).into_iter().flatten() {
+                let count = open.get_mut(user).expect("a user is still open");
+                *count -= 1;
+                if *count == 0 {
+                    ready.insert(user);
+                }
+            }
+        }
+        match open.keys().next() {
+            None => Ok(order),
+            Some(start) => Err(self.find_cycle(start, &open)),
+        }
+    }
+
+    /// Every open task has an open dependency, so following them ends in a cycle.
+    fn find_cycle(&self, start: &str, open: &BTreeMap<&str, usize>) -> CycleError {
+        let mut path: Vec<&str> = Vec::new();
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut task = start;
+        loop {
+            if let Some(&at) = seen.get(task) {
+                let cycle = path[at..].iter().map(|t| t.to_string()).collect();
+                return CycleError { cycle };
+            }
+            seen.insert(task, path.len());
+            path.push(task);
+            task = self.dependencies[task]
+                .iter()
+                .find(|d| open.contains_key(d.as_str()))
+                .expect("an open task has an open dependency");
+        }
+    }
+}
+=== end ===

@@ -1,0 +1,269 @@
+=== spec.md ===
+# lru_lite
+
+A least-recently-used cache. Crate name: `lru_lite`.
+
+```rust
+impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
+    pub fn new(capacity: usize) -> Self;                  // panics when capacity is 0
+    pub fn put(&mut self, key: K, value: V) -> Option<(K, V)>;
+    pub fn get(&mut self, key: &K) -> Option<&V>;
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V>;
+    pub fn peek(&self, key: &K) -> Option<&V>;
+    pub fn remove(&mut self, key: &K) -> Option<V>;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn capacity(&self) -> usize;
+    pub fn keys(&self) -> Vec<&K>;
+}
+```
+
+- `get`, `get_mut` and `put` make the entry the most recently used one; `peek` does not change the order.
+- `put` returns the replaced pair when the key was present, otherwise the evicted pair when the cache was full, otherwise `None`.
+- `keys` lists the keys from the most to the least recently used.
+- `get`, `put` and `remove` must run in O(1) on average (100,000 operations on a cache of 50,000 entries must take well under a second).
+=== end ===
+=== hidden.rs ===
+use lru_lite::LruCache;
+
+#[test]
+fn evicts_the_least_recently_used() {
+    let mut c = LruCache::new(2);
+    assert_eq!(c.put("a", 1), None);
+    assert_eq!(c.put("b", 2), None);
+    assert_eq!(c.get(&"a"), Some(&1));
+    assert_eq!(c.put("c", 3), Some(("b", 2)));
+    assert_eq!(c.get(&"b"), None);
+    assert_eq!(c.keys(), [&"c", &"a"]);
+    assert_eq!((c.len(), c.capacity(), c.is_empty()), (2, 2, false));
+}
+
+#[test]
+fn replacing_returns_the_old_pair() {
+    let mut c = LruCache::new(2);
+    c.put(1, "x");
+    c.put(2, "y");
+    assert_eq!(c.put(1, "z"), Some((1, "x")));
+    assert_eq!(c.keys(), [&1, &2]);
+    assert_eq!(c.len(), 2);
+}
+
+#[test]
+fn peek_keeps_the_order_and_get_mut_changes_it() {
+    let mut c = LruCache::new(3);
+    for i in 0..3 {
+        c.put(i, i * 10);
+    }
+    assert_eq!(c.peek(&0), Some(&0));
+    assert_eq!(c.keys(), [&2, &1, &0]);
+    *c.get_mut(&0).unwrap() += 5;
+    assert_eq!(c.peek(&0), Some(&5));
+    assert_eq!(c.keys(), [&0, &2, &1]);
+}
+
+#[test]
+fn removes_from_every_position() {
+    for victim in 0..3 {
+        let mut c = LruCache::new(3);
+        for i in 0..3 {
+            c.put(i, i);
+        }
+        assert_eq!(c.remove(&victim), Some(victim));
+        assert_eq!(c.remove(&victim), None);
+        assert_eq!(c.len(), 2);
+        c.put(7, 7);
+        let mut expected = vec![7];
+        expected.extend((0..3).rev().filter(|i| *i != victim));
+        assert_eq!(c.keys(), expected.iter().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+#[should_panic]
+fn zero_capacity_panics() {
+    let _: LruCache<i32, i32> = LruCache::new(0);
+}
+
+#[test]
+fn is_fast() {
+    let start = std::time::Instant::now();
+    let mut c = LruCache::new(50_000);
+    for i in 0..150_000u64 {
+        c.put(i, i);
+        c.get(&(i / 2));
+    }
+    assert_eq!(c.len(), 50_000);
+    assert!(start.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn works_with_owned_keys() {
+    let mut c = LruCache::new(1);
+    c.put(String::from("a"), vec![1]);
+    assert_eq!(c.put("b".to_string(), vec![]), Some(("a".to_string(), vec![1])));
+}
+=== end ===
+=== reference.rs ===
+//! A least-recently-used cache with O(1) operations.
+
+use std::collections::HashMap;
+use std::hash::Hash;
+
+const NONE: usize = usize::MAX;
+
+#[derive(Debug)]
+struct Node<K, V> {
+    key: K,
+    value: V,
+    newer: usize,
+    older: usize,
+}
+
+/// A cache that drops its least recently used entry when it is full.
+///
+/// The nodes live in a `Vec` without gaps and are linked by index.
+#[derive(Debug)]
+pub struct LruCache<K, V> {
+    index: HashMap<K, usize>,
+    nodes: Vec<Node<K, V>>,
+    newest: usize,
+    oldest: usize,
+    capacity: usize,
+}
+
+impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
+    /// Creates an empty cache.
+    ///
+    /// # Panics
+    /// Panics when `capacity` is 0.
+    pub fn new(capacity: usize) -> Self {
+        assert!(capacity > 0, "the capacity must not be 0");
+        Self {
+            index: HashMap::new(),
+            nodes: Vec::new(),
+            newest: NONE,
+            oldest: NONE,
+            capacity,
+        }
+    }
+
+    /// Inserts a value. Returns the replaced or the evicted pair.
+    pub fn put(&mut self, key: K, value: V) -> Option<(K, V)> {
+        if let Some(&at) = self.index.get(&key) {
+            self.touch(at);
+            let old = std::mem::replace(&mut self.nodes[at].value, value);
+            return Some((key, old));
+        }
+        let evicted = if self.nodes.len() == self.capacity {
+            Some(self.take(self.oldest))
+        } else {
+            None
+        };
+        let at = self.nodes.len();
+        self.index.insert(key.clone(), at);
+        self.nodes.push(Node {
+            key,
+            value,
+            newer: NONE,
+            older: NONE,
+        });
+        self.link_newest(at);
+        evicted
+    }
+
+    /// Looks up a value and marks it as used.
+    pub fn get(&mut self, key: &K) -> Option<&V> {
+        self.get_mut(key).map(|value| &*value)
+    }
+
+    /// Like [`get`](Self::get), but the value can be changed.
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        let at = *self.index.get(key)?;
+        self.touch(at);
+        Some(&mut self.nodes[at].value)
+    }
+
+    /// Looks up a value without marking it as used.
+    pub fn peek(&self, key: &K) -> Option<&V> {
+        self.index.get(key).map(|&at| &self.nodes[at].value)
+    }
+
+    /// Removes an entry.
+    pub fn remove(&mut self, key: &K) -> Option<V> {
+        let at = *self.index.get(key)?;
+        Some(self.take(at).1)
+    }
+
+    /// Number of entries.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// The largest number of entries.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// The keys, most recently used first.
+    pub fn keys(&self) -> Vec<&K> {
+        let mut keys = Vec::with_capacity(self.len());
+        let mut at = self.newest;
+        while at != NONE {
+            keys.push(&self.nodes[at].key);
+            at = self.nodes[at].older;
+        }
+        keys
+    }
+
+    fn touch(&mut self, at: usize) {
+        if at != self.newest {
+            self.unlink(at);
+            self.link_newest(at);
+        }
+    }
+
+    /// Makes the neighbours (or the ends of the list) point to the given nodes.
+    fn connect(&mut self, newer: usize, older: usize) {
+        match newer {
+            NONE => self.newest = older,
+            _ => self.nodes[newer].older = older,
+        }
+        match older {
+            NONE => self.oldest = newer,
+            _ => self.nodes[older].newer = newer,
+        }
+    }
+
+    fn unlink(&mut self, at: usize) {
+        self.connect(self.nodes[at].newer, self.nodes[at].older);
+    }
+
+    fn link_newest(&mut self, at: usize) {
+        let second = self.newest;
+        self.connect(NONE, at);
+        self.connect(at, second);
+    }
+
+    /// Removes a node and moves the last one into its place.
+    fn take(&mut self, at: usize) -> (K, V) {
+        self.unlink(at);
+        let node = self.nodes.swap_remove(at);
+        self.index.remove(&node.key);
+        if at < self.nodes.len() {
+            let (newer, older) = (self.nodes[at].newer, self.nodes[at].older);
+            self.connect(newer, at);
+            self.connect(at, older);
+            *self
+                .index
+                .get_mut(&self.nodes[at].key)
+                .expect("every node is in the index") = at;
+        }
+        (node.key, node.value)
+    }
+}
+=== end ===

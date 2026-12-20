@@ -162,7 +162,7 @@ class Engine:
         """Load the model, or swap in newer LoRA weights when training has saved some."""
         import torch
 
-        from models.lightning_module import RustCoderModule
+        from models.lightning_module import load_trained, read_checkpoint
 
         torch.set_num_threads(self.threads)
         candidates = self._checkpoints()
@@ -173,7 +173,7 @@ class Engine:
 
         for found in candidates[:3]:  # the newest one may still be half-written
             try:
-                ckpt = torch.load(found[0], map_location="cpu", weights_only=False, mmap=True)
+                ckpt = read_checkpoint(found[0])
                 break
             except (RuntimeError, OSError, EOFError) as e:
                 print(f"[chat] cannot read {found[0].name}: {e}", flush=True)
@@ -182,21 +182,11 @@ class Engine:
 
         module = self.module
         if module is None:
-            hparams = {k: v for k, v in ckpt["hyper_parameters"].items() if not k.startswith("_")}
             # 4-bit weights leave room for the training run on the same GPU.
-            hparams |= {"gradient_checkpointing": False, "load_in_4bit": self.device == "cuda"}
-            if self.implementation:
-                hparams["implementation"] = self.implementation
+            module = load_trained(ckpt, self.device == "cuda", self.implementation)
+        else:
+            module.load_trained_weights(ckpt["state_dict"])
 
-            module = RustCoderModule(**hparams)
-            module.configure_model()
-            module.peft.eval()
-
-        state = ckpt["state_dict"]
-        if missing := [k for k in module.state_dict() if "lora_" in k and k not in state]:
-            raise RuntimeError(f"{found[0].name} does not match the model: no {missing[0]}")
-
-        module.load_state_dict(state, strict=False)
         self.module, self.loaded, self.step = module, found, int(ckpt["global_step"])
         print(f"[chat] loaded {found[0].name} (step {self.step})", flush=True)
 

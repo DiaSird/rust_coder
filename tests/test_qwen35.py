@@ -1,6 +1,7 @@
 """models/qwen35 must compute exactly what the reference (transformers) model computes."""
 
 import json
+from typing import TYPE_CHECKING, cast
 
 import pytest
 import torch
@@ -9,6 +10,9 @@ from safetensors.torch import save_file
 from models.qwen35 import Cache, Qwen35Config, load_pretrained
 from models.qwen35.decoder import DecoderLayer
 from models.qwen35.gated_delta_net import delta_rule
+
+if TYPE_CHECKING:
+    from transformers import PreTrainedTokenizerBase
 
 TEXT = {
     "vocab_size": 97,
@@ -259,3 +263,28 @@ def test_repetition_penalty_matches_transformers():
     processor = RepetitionPenaltyLogitsProcessor(1.3)
     expected = processor(torch.LongTensor([tokens]), torch.FloatTensor([logits.tolist()]))[0]
     torch.testing.assert_close(penalize_repetition(logits, torch.tensor(tokens), 1.3), expected)
+
+
+class _Words:
+    """A tokenizer for prompts such as "5 17 3"."""
+
+    def __call__(self, text: str, add_special_tokens: bool) -> dict[str, list[int]]:
+        return {"input_ids": [int(word) for word in text.split()]}
+
+    def convert_tokens_to_ids(self, token: str) -> int | None:
+        return 0 if token == "<|endoftext|>" else None
+
+    def decode(self, ids: torch.Tensor, skip_special_tokens: bool) -> str:
+        words = [str(i) for i in ids.tolist()]
+        return " ".join(words[: words.index("0")] if "0" in words else words)
+
+
+def test_batched_answers_equal_single_ones(pair):
+    """eval/ generates several answers at once; the padding must not change them."""
+    from eval.hf_types import as_generating, complete
+
+    model, tok = as_generating(pair[0]), cast("PreTrainedTokenizerBase", _Words())
+    prompts = ["5 17 3 9 22 41 8 60 12", "7 7 31", "90 2 14 55 6"]
+    batch = complete(model, tok, prompts, 12)
+    assert batch == [complete(model, tok, [prompt], 12)[0] for prompt in prompts]
+    assert len(set(batch)) > 1

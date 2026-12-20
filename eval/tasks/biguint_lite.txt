@@ -1,0 +1,286 @@
+=== spec.md ===
+# biguint_lite
+
+Unsigned integers of any size. Crate name: `biguint_lite`.
+
+```rust
+impl BigUint {                       // also Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default (zero)
+    pub fn zero() -> Self;
+    pub fn is_zero(&self) -> bool;
+    pub fn checked_sub(&self, other: &Self) -> Option<Self>;
+    pub fn div_rem_small(&self, divisor: u32) -> Option<(Self, u32)>; // None for divisor 0
+    pub fn pow(&self, exponent: u32) -> Self;                         // x^0 is 1
+}
+pub struct ParseBigUintError;        // Debug, Clone, PartialEq, Eq, Display, std::error::Error
+```
+
+- `From<u64>` and `FromStr<Err = ParseBigUintError>`: one or more decimal digits; leading zeros are allowed, signs and anything else are errors.
+- `Display` writes decimal digits without leading zeros and supports width, fill and alignment (`{:>5}`) like the standard integers.
+- `Add` and `Mul` are implemented for `&BigUint` operands (`&a + &b`) with `Output = BigUint`.
+- Equal numbers are always `==`, no matter how they were computed.
+=== end ===
+=== hidden.rs ===
+use biguint_lite::{BigUint, ParseBigUintError};
+
+fn n(s: &str) -> BigUint {
+    s.parse().unwrap()
+}
+
+#[test]
+fn parses_and_prints() {
+    for s in ["0", "7", "4294967295", "4294967296", "18446744073709551616", "100000000000000000000000000001"] {
+        assert_eq!(n(s).to_string(), s);
+    }
+    assert_eq!(n("000123").to_string(), "123");
+    assert_eq!(BigUint::from(u64::MAX).to_string(), "18446744073709551615");
+    assert_eq!(format!("[{:>5}|{:<5}|{:05}]", n("42"), n("42"), n("42")), "[   42|42   |00042]");
+    for bad in ["", "+1", "-1", "1 ", "12a", "１"] {
+        assert_eq!(bad.parse::<BigUint>(), Err(ParseBigUintError), "{bad:?}");
+    }
+}
+
+#[test]
+fn calculates() {
+    assert_eq!(&n("99999999999999999999") + &n("1"), n("100000000000000000000"));
+    assert_eq!(&n("123456789012345678901234567890") * &n("987654321098765432109876543210"),
+        n("121932631137021795226185032733622923332237463801111263526900"));
+    assert_eq!(&n("18446744073709551615") * &n("18446744073709551615"),
+        n("340282366920938463426481119284349108225"));
+    assert!((&n("12345678901234567890") * &BigUint::zero()).is_zero());
+    assert_eq!(n("100000000000000000000").checked_sub(&n("1")), Some(n("99999999999999999999")));
+    assert_eq!(n("1").checked_sub(&n("2")), None);
+    assert_eq!(n("18446744073709551616").checked_sub(&n("18446744073709551617")), None);
+}
+
+#[test]
+fn equal_numbers_are_equal() {
+    let zero = n("340282366920938463463374607431768211456")
+        .checked_sub(&n("340282366920938463463374607431768211456")).unwrap();
+    assert_eq!(zero, BigUint::zero());
+    assert_eq!(zero, BigUint::default());
+    assert_eq!(zero, n("0000000000000000000000000000"));
+    assert!(zero.is_zero());
+    assert_eq!(n("4294967296").checked_sub(&n("4294967295")), Some(BigUint::from(1)));
+}
+
+#[test]
+fn compares_by_value() {
+    let mut v = [n("100000000000000000000"), n("9"), n("99999999999999999999"), n("18446744073709551616"), n("4294967296"), n("0")];
+    v.sort();
+    let text: Vec<String> = v.iter().map(|x| x.to_string()).collect();
+    assert_eq!(text, ["0", "9", "4294967296", "18446744073709551616", "99999999999999999999", "100000000000000000000"]);
+    assert!(n("18446744073709551617") > n("18446744073709551616"));
+    assert!(n("8589934592") > n("4294967297"));
+}
+
+#[test]
+fn divides_and_powers() {
+    let (q, r) = n("1000000000000000000000000000007").div_rem_small(10).unwrap();
+    assert_eq!((q, r), (n("100000000000000000000000000000"), 7));
+    assert_eq!(n("5").div_rem_small(0), None);
+    assert_eq!(n("3").div_rem_small(4), Some((BigUint::zero(), 3)));
+    assert_eq!(n("2").pow(128), n("340282366920938463463374607431768211456"));
+    assert_eq!(n("0").pow(0), n("1"));
+    assert_eq!(n("10").pow(500).to_string(), format!("1{}", "0".repeat(500)));
+}
+=== end ===
+=== reference.rs ===
+//! Unsigned integers of any size.
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::ops::{Add, Mul};
+use std::str::FromStr;
+
+/// An unsigned integer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct BigUint {
+    /// Base 2^32, lowest digit first, without zeros at the end.
+    digits: Vec<u32>,
+}
+
+/// The text is not a decimal number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseBigUintError;
+
+impl fmt::Display for ParseBigUintError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not a decimal number")
+    }
+}
+
+impl std::error::Error for ParseBigUintError {}
+
+impl BigUint {
+    /// The number 0.
+    pub fn zero() -> Self {
+        Self::default()
+    }
+
+    /// Whether the number is 0.
+    pub fn is_zero(&self) -> bool {
+        self.digits.is_empty()
+    }
+
+    fn from_digits(mut digits: Vec<u32>) -> Self {
+        while digits.last() == Some(&0) {
+            digits.pop();
+        }
+        Self { digits }
+    }
+
+    /// `self - other`, or `None` if it would be negative.
+    pub fn checked_sub(&self, other: &Self) -> Option<Self> {
+        if *self < *other {
+            return None;
+        }
+        let mut digits = self.digits.clone();
+        let mut borrow = false;
+        for (i, digit) in digits.iter_mut().enumerate() {
+            let right = other.digits.get(i).copied().unwrap_or(0);
+            let (partial, first) = digit.overflowing_sub(right);
+            let (result, second) = partial.overflowing_sub(u32::from(borrow));
+            *digit = result;
+            borrow = first || second;
+        }
+        Some(Self::from_digits(digits))
+    }
+
+    /// Quotient and remainder, or `None` for a divisor of 0.
+    pub fn div_rem_small(&self, divisor: u32) -> Option<(Self, u32)> {
+        if divisor == 0 {
+            return None;
+        }
+        let divisor = u64::from(divisor);
+        let mut digits = self.digits.clone();
+        let mut rest = 0u64;
+        for digit in digits.iter_mut().rev() {
+            let value = rest << 32 | u64::from(*digit);
+            *digit = (value / divisor) as u32;
+            rest = value % divisor;
+        }
+        Some((Self::from_digits(digits), rest as u32))
+    }
+
+    /// `self` to the power of `exponent`.
+    pub fn pow(&self, mut exponent: u32) -> Self {
+        let mut result = Self::from(1);
+        let mut base = self.clone();
+        while exponent > 0 {
+            if exponent & 1 == 1 {
+                result = &result * &base;
+            }
+            exponent >>= 1;
+            if exponent > 0 {
+                base = &base * &base;
+            }
+        }
+        result
+    }
+
+    /// `self * factor + summand` in place.
+    fn mul_add_small(&mut self, factor: u32, summand: u32) {
+        let mut carry = u64::from(summand);
+        for digit in &mut self.digits {
+            let value = u64::from(*digit) * u64::from(factor) + carry;
+            *digit = value as u32;
+            carry = value >> 32;
+        }
+        if carry > 0 {
+            self.digits.push(carry as u32);
+        }
+    }
+}
+
+impl From<u64> for BigUint {
+    fn from(value: u64) -> Self {
+        Self::from_digits(vec![value as u32, (value >> 32) as u32])
+    }
+}
+
+impl FromStr for BigUint {
+    type Err = ParseBigUintError;
+
+    fn from_str(s: &str) -> Result<Self, ParseBigUintError> {
+        if s.is_empty() {
+            return Err(ParseBigUintError);
+        }
+        let mut number = Self::zero();
+        for byte in s.bytes() {
+            if !byte.is_ascii_digit() {
+                return Err(ParseBigUintError);
+            }
+            number.mul_add_small(10, u32::from(byte - b'0'));
+        }
+        Ok(number)
+    }
+}
+
+impl fmt::Display for BigUint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const CHUNK: u32 = 1_000_000_000;
+        let mut chunks = Vec::new();
+        let mut rest = self.clone();
+        while let Some((quotient, chunk)) = rest.div_rem_small(CHUNK).filter(|_| !rest.is_zero()) {
+            chunks.push(chunk);
+            rest = quotient;
+        }
+        let mut text = chunks.pop().unwrap_or(0).to_string();
+        for chunk in chunks.iter().rev() {
+            text.push_str(&format!("{chunk:09}"));
+        }
+        f.pad_integral(true, "", &text)
+    }
+}
+
+impl Ord for BigUint {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.digits
+            .len()
+            .cmp(&other.digits.len())
+            .then_with(|| self.digits.iter().rev().cmp(other.digits.iter().rev()))
+    }
+}
+
+impl PartialOrd for BigUint {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Add for &BigUint {
+    type Output = BigUint;
+
+    fn add(self, other: Self) -> BigUint {
+        let len = self.digits.len().max(other.digits.len());
+        let mut digits = Vec::with_capacity(len + 1);
+        let mut carry = 0u64;
+        for i in 0..len {
+            let digit = |n: &BigUint| u64::from(n.digits.get(i).copied().unwrap_or(0));
+            let sum = digit(self) + digit(other) + carry;
+            digits.push(sum as u32);
+            carry = sum >> 32;
+        }
+        digits.push(carry as u32);
+        BigUint::from_digits(digits)
+    }
+}
+
+impl Mul for &BigUint {
+    type Output = BigUint;
+
+    fn mul(self, other: Self) -> BigUint {
+        let mut digits = vec![0u32; self.digits.len() + other.digits.len()];
+        for (i, &a) in self.digits.iter().enumerate() {
+            let mut carry = 0u64;
+            for (j, &b) in other.digits.iter().enumerate() {
+                let value = u64::from(a) * u64::from(b) + u64::from(digits[i + j]) + carry;
+                digits[i + j] = value as u32;
+                carry = value >> 32;
+            }
+            digits[i + other.digits.len()] = carry as u32;
+        }
+        BigUint::from_digits(digits)
+    }
+}
+=== end ===

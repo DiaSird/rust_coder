@@ -1,0 +1,231 @@
+=== spec.md ===
+# glob_lite
+
+Match paths against shell patterns. Crate name: `glob_lite`.
+
+```rust
+impl Pattern {                                           // also Debug, Clone, PartialEq, Eq
+    pub fn new(pattern: &str) -> Result<Self, PatternError>;
+    pub fn matches(&self, path: &str) -> bool;           // the whole path must match
+}
+pub enum PatternError { UnclosedClass(usize), EmptyClass(usize), InvalidRange(usize), TrailingBackslash }
+```
+
+- `?` matches one character except `/`. `*` matches any number of characters except `/`. `**` matches any number of characters including `/` (three or more stars count as `**`).
+- `[abc]`, `[a-z]` and mixtures such as `[a-z_]` match one of the characters; `[!...]` matches one character that is not listed. A class never matches `/`. A `]` directly after `[` or `[!` closes the class, which is then empty (`EmptyClass`). A `-` at the start or the end of a class is an ordinary character.
+- `\` makes the next character ordinary, also inside a class.
+- A range whose start is greater than its end gives `InvalidRange`. The errors carry the byte offset of the `[` of the class.
+- `PatternError` implements `Debug`, `Clone`, `PartialEq`, `Eq`, `Display` and `std::error::Error`.
+- Matching must not take exponential time for patterns such as `*a*a*a*a*a*a*b`.
+=== end ===
+=== hidden.rs ===
+use glob_lite::{Pattern, PatternError};
+
+fn m(pattern: &str, path: &str) -> bool {
+    Pattern::new(pattern).unwrap().matches(path)
+}
+
+#[test]
+fn stars_and_question_marks() {
+    for (pattern, path, want) in [
+        ("*.rs", "main.rs", true), ("*.rs", "src/main.rs", false), ("**.rs", "src/main.rs", true),
+        ("src/*/mod.rs", "src/a/mod.rs", true), ("src/*/mod.rs", "src/a/b/mod.rs", false),
+        ("src/**/mod.rs", "src/a/b/mod.rs", true), ("a?c", "abc", true), ("a?c", "a/c", false),
+        ("a?c", "ac", false), ("?", "é", true), ("", "", true), ("", "a", false), ("*", "", true),
+        ("a*", "a", true), ("*a", "ba", true), ("a*b*c", "a1b2c", true), ("a*b*c", "a1c2b", false),
+        ("***", "x/y", true), ("**/a*", "x/y/abc", true), ("**/a*", "x/y/ab/c", false),
+        ("a", "ab", false), ("*/b*", "a/bc", true), ("**a*/c", "x/a/ab/c", true),
+    ] {
+        assert_eq!(m(pattern, path), want, "{pattern:?} and {path:?}");
+    }
+}
+
+#[test]
+fn classes() {
+    for (pattern, path, want) in [
+        ("[abc]", "b", true), ("[abc]", "d", false), ("[a-c]x", "bx", true), ("[!a-c]", "b", false),
+        ("[!a-c]", "d", true), ("[!a]", "/", false), ("[a-z_0-9]", "_", true), ("[a-z_0-9]", "5", true),
+        ("[-a]", "-", true), ("[a-]", "-", true), ("[a-]", "b", false), ("[\\]]", "]", true),
+        ("[a\\-c]", "b", false), ("[a\\-c]", "-", true), ("[a-é]", "z", true), ("[*]", "*", true),
+        ("[*]", "x", false), ("[ -~]", "/", false), ("[!]", "x", false),
+    ] {
+        if pattern == "[!]" {
+            assert_eq!(Pattern::new(pattern), Err(PatternError::EmptyClass(0)));
+            continue;
+        }
+        assert_eq!(m(pattern, path), want, "{pattern:?} and {path:?}");
+    }
+}
+
+#[test]
+fn escapes() {
+    assert!(m("\\*", "*"));
+    assert!(!m("\\*", "a"));
+    assert!(m("a\\\\b", "a\\b"));
+    assert!(m("\\[x\\]", "[x]"));
+}
+
+#[test]
+fn reports_errors() {
+    let e = |p: &str| Pattern::new(p).unwrap_err();
+    assert_eq!(e("ab[c"), PatternError::UnclosedClass(2));
+    assert_eq!(e("é[]"), PatternError::EmptyClass(2));
+    assert_eq!(e("[z-a]"), PatternError::InvalidRange(0));
+    assert_eq!(e("a\\"), PatternError::TrailingBackslash);
+    let _: &dyn std::error::Error = &e("[");
+}
+
+#[test]
+fn is_not_exponential() {
+    let path = "a".repeat(2000);
+    assert!(!m(&("*a".repeat(30) + "*b"), &path));
+    assert!(!m(&("**a*".repeat(15) + "b"), &path));
+}
+=== end ===
+=== reference.rs ===
+//! Match paths against shell patterns.
+
+use std::fmt;
+
+/// A compiled pattern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pattern {
+    parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Char(char),
+    AnyChar,
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
+    Star,
+    DoubleStar,
+}
+
+/// Why a pattern is not valid. The numbers are the byte offset of the class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternError {
+    UnclosedClass(usize),
+    EmptyClass(usize),
+    InvalidRange(usize),
+    TrailingBackslash,
+}
+
+impl fmt::Display for PatternError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnclosedClass(at) => write!(f, "the class at {at} is never closed"),
+            Self::EmptyClass(at) => write!(f, "the class at {at} is empty"),
+            Self::InvalidRange(at) => write!(f, "the class at {at} has a reversed range"),
+            Self::TrailingBackslash => write!(f, "backslash at the end"),
+        }
+    }
+}
+
+impl std::error::Error for PatternError {}
+
+/// Parses a class after its `[`, which is at byte `at`.
+fn class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, at: usize) -> Result<Part, PatternError> {
+    let unclosed = PatternError::UnclosedClass(at);
+    let negated = chars.next_if_eq(&'!').is_some();
+    // The listed characters, and whether each was escaped.
+    let mut listed = Vec::new();
+    loop {
+        match chars.next().ok_or(unclosed.clone())? {
+            ']' => break,
+            '\\' => listed.push((chars.next().ok_or(unclosed.clone())?, true)),
+            c => listed.push((c, false)),
+        }
+    }
+    if listed.is_empty() {
+        return Err(PatternError::EmptyClass(at));
+    }
+    let mut ranges = Vec::new();
+    let mut rest = &listed[..];
+    while let Some(&(start, _)) = rest.first() {
+        if let [_, ('-', false), (end, _), ..] = rest {
+            if start > *end {
+                return Err(PatternError::InvalidRange(at));
+            }
+            ranges.push((start, *end));
+            rest = &rest[3..];
+        } else {
+            ranges.push((start, start));
+            rest = &rest[1..];
+        }
+    }
+    Ok(Part::Class { negated, ranges })
+}
+
+impl Pattern {
+    /// Compiles a pattern.
+    pub fn new(pattern: &str) -> Result<Self, PatternError> {
+        let mut parts = Vec::new();
+        let mut chars = pattern.chars().peekable();
+        while let Some(c) = chars.next() {
+            let part = match c {
+                '?' => Part::AnyChar,
+                '*' if chars.next_if_eq(&'*').is_some() => {
+                    while chars.next_if_eq(&'*').is_some() {}
+                    Part::DoubleStar
+                }
+                '*' => Part::Star,
+                '\\' => Part::Char(chars.next().ok_or(PatternError::TrailingBackslash)?),
+                '[' => {
+                    let rest: usize = chars.clone().map(char::len_utf8).sum();
+                    class(&mut chars, pattern.len() - rest - 1)?
+                }
+                c => Part::Char(c),
+            };
+            parts.push(part);
+        }
+        Ok(Self { parts })
+    }
+
+    /// Whether the whole path matches.
+    pub fn matches(&self, path: &str) -> bool {
+        // reachable[i]: the first i parts can match the path read so far.
+        let mut reachable = vec![false; self.parts.len() + 1];
+        reachable[0] = true;
+        self.skip_stars(&mut reachable);
+        for c in path.chars() {
+            let mut next = vec![false; reachable.len()];
+            for (i, part) in self.parts.iter().enumerate().filter(|(i, _)| reachable[*i]) {
+                match part {
+                    Part::DoubleStar => next[i] = true,
+                    Part::Star => next[i] |= c != '/',
+                    part => next[i + 1] |= part.accepts(c),
+                }
+            }
+            self.skip_stars(&mut next);
+            reachable = next;
+        }
+        reachable[self.parts.len()]
+    }
+
+    /// Stars may also match nothing.
+    fn skip_stars(&self, reachable: &mut [bool]) {
+        for (i, part) in self.parts.iter().enumerate() {
+            if reachable[i] && matches!(part, Part::Star | Part::DoubleStar) {
+                reachable[i + 1] = true;
+            }
+        }
+    }
+}
+
+impl Part {
+    fn accepts(&self, c: char) -> bool {
+        match self {
+            Part::Char(want) => *want == c,
+            Part::AnyChar => c != '/',
+            Part::Class { negated, ranges } => {
+                c != '/' && ranges.iter().any(|&(a, b)| a <= c && c <= b) != *negated
+            }
+            Part::Star | Part::DoubleStar => false,
+        }
+    }
+}
+=== end ===

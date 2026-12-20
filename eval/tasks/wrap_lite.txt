@@ -1,0 +1,182 @@
+=== spec.md ===
+# wrap_lite
+
+Wrap text to a width. Crate name: `wrap_lite`.
+
+```rust
+pub struct Options { pub width: usize, pub indent: String, pub hanging: String, pub break_words: bool }
+impl Options { pub fn new(width: usize) -> Self; }       // no indents, break_words: true
+pub fn wrap(text: &str, options: &Options) -> Vec<String>;
+pub fn fill(text: &str, options: &Options) -> String;    // the lines joined with '\n'
+```
+
+- The width counts `char`s and includes the indent. `Options` implements `Debug` and `Clone`.
+- Every input line (separated by `\n`) is a paragraph and is wrapped on its own. Words are separated by white space; between two words on a line there is exactly one space. Lines have no trailing spaces.
+- As many words as fit are put on each line. `indent` starts the first line of every paragraph, `hanging` all its further lines. An empty or blank paragraph gives one empty line without any indent. An empty text gives one empty line.
+- A word that is longer than the space on a line of its own is moved to a new line if the current line already has a word. Then, if `break_words` is true, it is split into pieces that fill the lines, and the next words continue after its last piece; otherwise it stays in one piece and is too long.
+- If the indent leaves no space, the space is taken as 1 character.
+=== end ===
+=== hidden.rs ===
+use wrap_lite::{fill, wrap, Options};
+
+#[test]
+fn wraps_greedily() {
+    let o = Options::new(10);
+    assert_eq!(wrap("the quick brown fox", &o), ["the quick", "brown fox"]);
+    assert_eq!(wrap("aaaa bbbbb cc", &o), ["aaaa bbbbb", "cc"]);
+    assert_eq!(wrap("  a \t b  ", &o), ["a b"]);
+    assert_eq!(wrap("ééééé ééé x", &o), ["ééééé ééé", "x"]);
+}
+
+#[test]
+fn keeps_paragraphs() {
+    let o = Options::new(5);
+    assert_eq!(wrap("a b\n\nc d e f", &o), ["a b", "", "c d e", "f"]);
+    assert_eq!(wrap("", &o), [""]);
+    assert_eq!(wrap("   ", &o), [""]);
+    assert_eq!(wrap("a\n", &o), ["a", ""]);
+    assert_eq!(fill("a b c d\ne", &o), "a b c\nd\ne");
+}
+
+#[test]
+fn indents() {
+    let o = Options { indent: "- ".into(), hanging: "  ".into(), ..Options::new(8) };
+    assert_eq!(wrap("one two three\n\nx", &o), ["- one", "  two", "  three", "", "- x"]);
+    let o = Options { indent: "> ".into(), hanging: "> ".into(), ..Options::new(9) };
+    assert_eq!(wrap("one two three", &o), ["> one two", "> three"]);
+}
+
+#[test]
+fn breaks_long_words() {
+    let o = Options::new(4);
+    assert_eq!(wrap("ab cdefghijk l", &o), ["ab", "cdef", "ghij", "k l"]);
+    assert_eq!(wrap("abcdefgh x", &o), ["abcd", "efgh", "x"]);
+    let keep = Options { break_words: false, ..Options::new(4) };
+    assert_eq!(wrap("ab cdefghijk l", &keep), ["ab", "cdefghijk", "l"]);
+    let o = Options { hanging: "..".into(), ..Options::new(4) };
+    assert_eq!(wrap("abcdefgh", &o), ["abcd", "..ef", "..gh"]);
+}
+
+#[test]
+fn survives_tiny_widths() {
+    assert_eq!(wrap("ab c", &Options::new(0)), ["a", "b", "c"]);
+    let o = Options { indent: "    ".into(), ..Options::new(2) };
+    assert_eq!(wrap("ab c", &o), ["    a", "b", "c"]);
+}
+=== end ===
+=== reference.rs ===
+//! Wrap text to a width.
+
+/// How to wrap.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Characters per line, including the indent.
+    pub width: usize,
+    /// Start of the first line of a paragraph.
+    pub indent: String,
+    /// Start of its further lines.
+    pub hanging: String,
+    /// Whether to split words that are longer than a line.
+    pub break_words: bool,
+}
+
+impl Options {
+    /// No indents; long words are split.
+    pub fn new(width: usize) -> Self {
+        Self {
+            width,
+            indent: String::new(),
+            hanging: String::new(),
+            break_words: true,
+        }
+    }
+}
+
+/// The lines of one paragraph while they are built.
+struct Paragraph<'a> {
+    options: &'a Options,
+    lines: Vec<String>,
+    /// The words of the current line and their length in characters.
+    line: String,
+    used: usize,
+}
+
+impl Paragraph<'_> {
+    fn indent(&self) -> &str {
+        if self.lines.is_empty() {
+            &self.options.indent
+        } else {
+            &self.options.hanging
+        }
+    }
+
+    /// Characters available for words on the current line.
+    fn space(&self) -> usize {
+        let indent = self.indent().chars().count();
+        self.options.width.saturating_sub(indent).max(1)
+    }
+
+    fn end_line(&mut self) {
+        let line = format!("{}{}", self.indent(), self.line);
+        self.lines.push(line);
+        self.line.clear();
+        self.used = 0;
+    }
+
+    fn push(&mut self, word: &str) {
+        let len = word.chars().count();
+        if self.used > 0 {
+            if self.used + 1 + len <= self.space() {
+                self.line.push(' ');
+                self.line.push_str(word);
+                self.used += 1 + len;
+                return;
+            }
+            self.end_line();
+        }
+
+        let mut word = word;
+        let mut len = len;
+        while self.options.break_words && len > self.space() {
+            let space = self.space();
+            let at = word.char_indices().nth(space).map_or(word.len(), |(i, _)| i);
+            let (piece, rest) = word.split_at(at);
+            self.line.push_str(piece);
+            self.end_line();
+            word = rest;
+            len -= space;
+        }
+        self.line.push_str(word);
+        self.used = len;
+    }
+}
+
+/// Wraps a text into lines.
+pub fn wrap(text: &str, options: &Options) -> Vec<String> {
+    let mut lines = Vec::new();
+    for source in text.split('\n') {
+        let mut paragraph = Paragraph {
+            options,
+            lines: Vec::new(),
+            line: String::new(),
+            used: 0,
+        };
+        for word in source.split_whitespace() {
+            paragraph.push(word);
+        }
+        if paragraph.used > 0 {
+            paragraph.end_line();
+        }
+        if paragraph.lines.is_empty() {
+            paragraph.lines.push(String::new());
+        }
+        lines.append(&mut paragraph.lines);
+    }
+    lines
+}
+
+/// Like [`wrap`], but as one text.
+pub fn fill(text: &str, options: &Options) -> String {
+    wrap(text, options).join("\n")
+}
+=== end ===

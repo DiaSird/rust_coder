@@ -112,6 +112,18 @@ def _tiny_model(tmp_path):
     return str(path), tok
 
 
+def test_sft_prompt_has_a_closed_thinking_block(tmp_path):
+    """Training and generation must see the same prompt (serve/chat.py, eval/agent_eval.py)."""
+    _, tok = _tiny_model(tmp_path)
+    tok.chat_template = (
+        "{{ messages[0].content }}"
+        "{% if enable_thinking is false %} closed{% else %} open{% endif %}"
+    )
+    ids = sft_example({"q": "add", "a": "fn"}, tok, "q", "a", 512)["input_ids"]
+    expected = tok("add closed", add_special_tokens=False)["input_ids"]
+    assert ids[: len(expected)] == expected
+
+
 def test_sft_example_masks_prompt(tmp_path):
     _, tok = _tiny_model(tmp_path)
     ex = sft_example({"q": "add two numbers", "a": RUST[1]}, tok, "q", "a", 512)
@@ -204,6 +216,19 @@ def test_fit_and_export_end_to_end(tmp_path, mode, capsys):
 
     state = torch.load(last, map_location="cpu", weights_only=False)["state_dict"]
     assert state and all("lora_" in k for k in state), "checkpoint must hold only LoRA weights"
+
+    # The checkpoint can be evaluated directly, and can be the start of a new run.
+    from hf_types import load_checkpoint
+
+    generating, base = load_checkpoint(last, load_in_4bit=False)
+    assert base == model_dir and callable(generating.generate)
+
+    other = tmp_path / "next"
+    args[args.index("--trainer.default_root_dir") + 1] = str(other)
+    config.write_text(config.read_text("utf-8").replace(root.as_posix(), other.as_posix()))
+    train._cli([*args, "--model.init_from", str(last), "--model.lr", "0"])
+    first = torch.load(next(other.rglob("last.ckpt")), map_location="cpu", weights_only=False)
+    assert all(torch.equal(first["state_dict"][k], v) for k, v in state.items())
 
     out = tmp_path / "export"
     train.export(["--ckpt", str(last), "--out", str(out)])

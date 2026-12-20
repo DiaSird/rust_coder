@@ -1,0 +1,146 @@
+=== spec.md ===
+# base64_lite
+
+Base64 (RFC 4648, standard alphabet with `=` padding). Crate name: `base64_lite`.
+
+```rust
+pub fn encode(data: &[u8]) -> String;
+pub fn decode(text: &str) -> Result<Vec<u8>, DecodeError>;
+pub enum DecodeError { InvalidLength(usize), InvalidByte(usize, u8), InvalidPadding, TrailingBits }
+```
+
+- `decode` is strict. The checks happen in this order:
+  1. A length that is not a multiple of 4 gives `InvalidLength(length)`.
+  2. The first byte that is neither in the alphabet nor `=` gives `InvalidByte(offset, byte)`.
+  3. `=` may only be the last or the last two characters, otherwise `InvalidPadding`.
+  4. Unused bits before the padding must be zero, otherwise `TrailingBits`.
+- `DecodeError` implements `Debug`, `Clone`, `PartialEq`, `Eq`, `Display` and `std::error::Error`.
+=== end ===
+=== hidden.rs ===
+use base64_lite::{decode, encode, DecodeError};
+
+#[test]
+fn rfc_examples() {
+    for (plain, text) in [
+        ("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="),
+        ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy"),
+    ] {
+        assert_eq!(encode(plain.as_bytes()), text);
+        assert_eq!(decode(text).unwrap(), plain.as_bytes());
+    }
+    assert_eq!(encode(&[0xfb, 0xff, 0xfe]), "+//+");
+}
+
+#[test]
+fn every_byte_survives() {
+    let all: Vec<u8> = (0..=255).collect();
+    for len in 0..all.len() {
+        assert_eq!(decode(&encode(&all[len..])).unwrap(), &all[len..]);
+    }
+}
+
+#[test]
+fn is_strict() {
+    assert_eq!(decode("Zg="), Err(DecodeError::InvalidLength(3)));
+    assert_eq!(decode("Z$==") , Err(DecodeError::InvalidByte(1, b'$')));
+    assert_eq!(decode("Zm9v\nm9"), Err(DecodeError::InvalidLength(7)));
+    assert_eq!(decode("Zm9-"), Err(DecodeError::InvalidByte(3, b'-')));
+    assert_eq!(decode("=m$v"), Err(DecodeError::InvalidByte(2, b'$')));
+    for bad in ["====", "Z===", "Zg==Zg==", "Z=g=", "=Zg=", "Zm=v"] {
+        assert_eq!(decode(bad), Err(DecodeError::InvalidPadding), "{bad}");
+    }
+    assert_eq!(decode("Zh=="), Err(DecodeError::TrailingBits));
+    assert_eq!(decode("Zm9="), Err(DecodeError::TrailingBits));
+    let _: &dyn std::error::Error = &DecodeError::TrailingBits;
+}
+=== end ===
+=== reference.rs ===
+//! Base64 with the standard alphabet and padding.
+
+use std::fmt;
+
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Why a text is not valid Base64.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeError {
+    InvalidLength(usize),
+    InvalidByte(usize, u8),
+    InvalidPadding,
+    TrailingBits,
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidLength(len) => write!(f, "length {len} is not a multiple of 4"),
+            Self::InvalidByte(at, byte) => write!(f, "invalid byte {byte:#04x} at {at}"),
+            Self::InvalidPadding => write!(f, "misplaced padding"),
+            Self::TrailingBits => write!(f, "unused bits are not zero"),
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// Encodes bytes as Base64.
+pub fn encode(data: &[u8]) -> String {
+    let mut text = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let byte = |i: usize| u32::from(chunk.get(i).copied().unwrap_or(0));
+        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                let index = bits >> (18 - 6 * i) & 63;
+                text.push(char::from(ALPHABET[index as usize]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
+fn value(byte: u8) -> Option<u32> {
+    let value = match byte {
+        b'A'..=b'Z' => byte - b'A',
+        b'a'..=b'z' => byte - b'a' + 26,
+        b'0'..=b'9' => byte - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => return None,
+    };
+    Some(u32::from(value))
+}
+
+/// Decodes Base64; padding is required.
+pub fn decode(text: &str) -> Result<Vec<u8>, DecodeError> {
+    let bytes = text.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return Err(DecodeError::InvalidLength(bytes.len()));
+    }
+    if let Some(at) = bytes.iter().position(|&b| b != b'=' && value(b).is_none()) {
+        return Err(DecodeError::InvalidByte(at, bytes[at]));
+    }
+    let content = text.trim_end_matches('=').as_bytes();
+    if bytes.len() - content.len() > 2 || content.contains(&b'=') {
+        return Err(DecodeError::InvalidPadding);
+    }
+
+    let mut data = Vec::with_capacity(content.len() * 3 / 4);
+    let (mut bits, mut count) = (0u32, 0);
+    for digit in content.iter().filter_map(|&b| value(b)) {
+        bits = bits << 6 | digit;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            data.push((bits >> count) as u8);
+            bits &= (1 << count) - 1;
+        }
+    }
+    if bits != 0 {
+        return Err(DecodeError::TrailingBits);
+    }
+    Ok(data)
+}
+=== end ===

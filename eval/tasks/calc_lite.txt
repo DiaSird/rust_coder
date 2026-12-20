@@ -1,0 +1,206 @@
+=== spec.md ===
+# calc_lite
+
+Evaluate arithmetic expressions. Crate name: `calc_lite`.
+
+```rust
+pub fn eval(input: &str) -> Result<f64, CalcError>;
+pub enum CalcError { UnexpectedChar(char, usize), UnexpectedEnd, UnexpectedToken(usize), DivisionByZero }
+```
+
+- `CalcError` implements `Debug`, `Clone`, `PartialEq`, `Display` and `std::error::Error`. Positions are byte offsets in the input.
+- Numbers are like `2`, `3.5` or `.5`. Operators, from the weakest to the strongest: `+ -`, then `* / %`, then unary minus, then `^` (power). `^` is right-associative; all other binary operators are left-associative. Parentheses group. So `-2^2` is `-4` and `2^-1` is `0.5`.
+- White space is ignored between tokens.
+- `UnexpectedChar` reports the first character that cannot start any token (a lone `.` counts as such a character), even if another error comes before it. `UnexpectedEnd` means that the input ended where an operand or `)` was expected. `UnexpectedToken` gives the offset of a token that does not fit.
+- `/` or `%` by zero gives `DivisionByZero`.
+=== end ===
+=== hidden.rs ===
+use calc_lite::{eval, CalcError};
+
+#[test]
+fn precedence_and_associativity() {
+    for (text, want) in [
+        ("1 + 2 * 3", 7.0), ("(1 + 2) * 3", 9.0), ("10 - 4 - 3", 3.0), ("2 ^ 3 ^ 2", 512.0),
+        ("-2^2", -4.0), ("2^-1", 0.5), ("100 / 10 / 2", 5.0), ("7 % 4 * 2", 6.0),
+        ("--3", 3.0), ("2 * -3", -6.0), (".5 + 1.25", 1.75), ("((((4))))", 4.0),
+        ("2 - -2", 4.0), ("-(1 + 2)^2", -9.0), ("\t1\n+ 1 ", 2.0), ("2^-2^1", 0.25),
+    ] {
+        let got = eval(text).unwrap();
+        assert!((got - want).abs() < 1e-9, "{text} = {got}, not {want}");
+    }
+}
+
+#[test]
+fn reports_errors() {
+    assert_eq!(eval("1 + $"), Err(CalcError::UnexpectedChar('$', 4)));
+    assert_eq!(eval(") + é"), Err(CalcError::UnexpectedChar('é', 4)));
+    assert_eq!(eval("1 + ."), Err(CalcError::UnexpectedChar('.', 4)));
+    assert_eq!(eval(""), Err(CalcError::UnexpectedEnd));
+    assert_eq!(eval("(1 + 2"), Err(CalcError::UnexpectedEnd));
+    assert_eq!(eval("1 +"), Err(CalcError::UnexpectedEnd));
+    assert_eq!(eval("1 2"), Err(CalcError::UnexpectedToken(2)));
+    assert_eq!(eval("1 + * 2"), Err(CalcError::UnexpectedToken(4)));
+    assert_eq!(eval("()"), Err(CalcError::UnexpectedToken(1)));
+    assert_eq!(eval("1)"), Err(CalcError::UnexpectedToken(1)));
+    assert_eq!(eval("1 / (2 - 2)"), Err(CalcError::DivisionByZero));
+    assert_eq!(eval("5 % 0"), Err(CalcError::DivisionByZero));
+    let _: Box<dyn std::error::Error> = Box::new(CalcError::UnexpectedEnd);
+}
+=== end ===
+=== reference.rs ===
+//! Evaluate arithmetic expressions.
+
+use std::fmt;
+
+/// Why an expression could not be evaluated.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CalcError {
+    UnexpectedChar(char, usize),
+    UnexpectedEnd,
+    UnexpectedToken(usize),
+    DivisionByZero,
+}
+
+impl fmt::Display for CalcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnexpectedChar(c, at) => write!(f, "unexpected character {c:?} at {at}"),
+            Self::UnexpectedEnd => write!(f, "unexpected end of input"),
+            Self::UnexpectedToken(at) => write!(f, "unexpected token at {at}"),
+            Self::DivisionByZero => write!(f, "division by zero"),
+        }
+    }
+}
+
+impl std::error::Error for CalcError {}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Token {
+    Number(f64),
+    Symbol(u8),
+}
+
+fn tokenize(input: &str) -> Result<Vec<(Token, usize)>, CalcError> {
+    let bytes = input.as_bytes();
+    let digits = |mut at: usize| {
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+        at
+    };
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while let Some(c) = input[at..].chars().next() {
+        match c {
+            c if c.is_whitespace() => at += c.len_utf8(),
+            '+' | '-' | '*' | '/' | '%' | '^' | '(' | ')' => {
+                tokens.push((Token::Symbol(bytes[at]), at));
+                at += 1;
+            }
+            '0'..='9' | '.' => {
+                let mut end = digits(at);
+                if bytes.get(end) == Some(&b'.') {
+                    end = digits(end + 1);
+                }
+                let number = input[at..end]
+                    .parse()
+                    .map_err(|_| CalcError::UnexpectedChar(c, at))?;
+                tokens.push((Token::Number(number), at));
+                at = end;
+            }
+            c => return Err(CalcError::UnexpectedChar(c, at)),
+        }
+    }
+    Ok(tokens)
+}
+
+struct Parser {
+    tokens: Vec<(Token, usize)>,
+    next: usize,
+}
+
+impl Parser {
+    /// Takes the next token if it is one of `symbols`.
+    fn accept(&mut self, symbols: &[u8]) -> Option<u8> {
+        match self.tokens.get(self.next) {
+            Some(&(Token::Symbol(s), _)) if symbols.contains(&s) => {
+                self.next += 1;
+                Some(s)
+            }
+            _ => None,
+        }
+    }
+
+    fn unexpected(&self) -> CalcError {
+        match self.tokens.get(self.next) {
+            Some(&(_, at)) => CalcError::UnexpectedToken(at),
+            None => CalcError::UnexpectedEnd,
+        }
+    }
+
+    fn sum(&mut self) -> Result<f64, CalcError> {
+        let mut left = self.product()?;
+        while let Some(op) = self.accept(b"+-") {
+            let right = self.product()?;
+            left = if op == b'+' { left + right } else { left - right };
+        }
+        Ok(left)
+    }
+
+    fn product(&mut self) -> Result<f64, CalcError> {
+        let mut left = self.unary()?;
+        while let Some(op) = self.accept(b"*/%") {
+            let right = self.unary()?;
+            if op != b'*' && right == 0.0 {
+                return Err(CalcError::DivisionByZero);
+            }
+            left = match op {
+                b'*' => left * right,
+                b'/' => left / right,
+                _ => left % right,
+            };
+        }
+        Ok(left)
+    }
+
+    fn unary(&mut self) -> Result<f64, CalcError> {
+        if self.accept(b"-").is_some() {
+            return Ok(-self.unary()?);
+        }
+        let base = self.atom()?;
+        if self.accept(b"^").is_some() {
+            // The exponent may have a sign and further powers.
+            return Ok(base.powf(self.unary()?));
+        }
+        Ok(base)
+    }
+
+    fn atom(&mut self) -> Result<f64, CalcError> {
+        if let Some(&(Token::Number(number), _)) = self.tokens.get(self.next) {
+            self.next += 1;
+            return Ok(number);
+        }
+        if self.accept(b"(").is_none() {
+            return Err(self.unexpected());
+        }
+        let value = self.sum()?;
+        match self.accept(b")") {
+            Some(_) => Ok(value),
+            None => Err(self.unexpected()),
+        }
+    }
+}
+
+/// Evaluates an expression such as `-2 ^ 2 + (1 + 2) * 3`.
+pub fn eval(input: &str) -> Result<f64, CalcError> {
+    let mut parser = Parser {
+        tokens: tokenize(input)?,
+        next: 0,
+    };
+    let value = parser.sum()?;
+    if parser.next < parser.tokens.len() {
+        return Err(parser.unexpected());
+    }
+    Ok(value)
+}
+=== end ===

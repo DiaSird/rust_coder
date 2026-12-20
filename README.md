@@ -113,6 +113,7 @@ and translate the values. No code changes are needed.
 python eval/eval_multiple.py run --model Qwen/Qwen3.5-4B --load_in_4bit \
     --dataset humaneval --out runs/base/humaneval.completions.jsonl
 python eval/agent_eval.py --help   # complete crates from requirements, on unseen crates
+python eval/task_eval.py --help    # 12 crates with a fixed API and hidden tests
 python eval/speed.py               # latency and tokens per second of a running server
 ```
 

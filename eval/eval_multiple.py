@@ -27,8 +27,9 @@ import json
 import os
 import sys
 from math import comb
+from pathlib import Path
 
-from hf_types import as_generating
+from hf_types import complete, load_base, load_checkpoint
 
 HF_DATASET = "nuprl/MultiPL-E"
 CONFIGS = {"humaneval": "humaneval-rs", "mbpp": "mbpp-rs"}
@@ -82,7 +83,7 @@ def load_problems(dataset: str, limit: int | None):
 
 def generate(args):
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoTokenizer
 
     probs = load_problems(args.dataset, args.limit)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -93,29 +94,30 @@ def generate(args):
     if not todo:
         return
 
-    tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=args.trust_remote_code)
-    quant = None
-    if args.load_in_4bit:  # 4B 以上を 6 GB の GPU に載せるため
-        from transformers import BitsAndBytesConfig
+    name = args.model
+    if args.ckpt:
+        generator, name = load_checkpoint(args.ckpt, args.load_in_4bit)
+    else:
+        generator = load_base(name, args.load_in_4bit, args.trust_remote_code)
 
-        quant = BitsAndBytesConfig(
-            load_in_4bit=True,
-            bnb_4bit_quant_type="nf4",
-            bnb_4bit_compute_dtype=torch.bfloat16,
-        )
-
-    model = AutoModelForCausalLM.from_pretrained(
-        args.model,
-        trust_remote_code=args.trust_remote_code,
-        dtype=torch.bfloat16,
-        quantization_config=quant,
-        use_kernels=False,  # hub kernels break with this triton build
-        device_map="cuda",
-    )
-    model.eval()
-    generator = as_generating(model)
+    tok = AutoTokenizer.from_pretrained(name, trust_remote_code=args.trust_remote_code)
     pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
     greedy = args.temperature <= 0
+
+    if greedy and args.n == 1:  # 別々の問題をまとめて生成する
+        for start in range(0, len(todo), args.batch_size):
+            batch = todo[start : start + args.batch_size]
+            stops = sorted({token for p in batch for token in p["stop_tokens"]})
+            prompts = [p["prompt"] for p in batch]
+            texts = complete(
+                generator, tok, prompts, args.max_new_tokens, stop_strings=stops, tokenizer=tok
+            )
+            for p, text in zip(batch, texts):
+                _write(args, p, [truncate(text, p["stop_tokens"])])
+
+            print(f"[gen {start + len(batch)}/{len(todo)}]", flush=True)
+
+        return
 
     for i, p in enumerate(todo):
         ids = tok(p["prompt"], return_tensors="pt", add_special_tokens=False).input_ids.cuda()
@@ -136,6 +138,7 @@ def generate(args):
                     stop_strings=list(p["stop_tokens"]),
                     tokenizer=tok,
                     pad_token_id=pad,
+                    use_cache=True,
                     **kw,
                 )
 
@@ -146,19 +149,23 @@ def generate(args):
             if greedy:  # greedy なら全部同じなので1本で十分
                 comps = comps * args.n
 
-        append_jsonl(
-            args.out,
-            {
-                "name": p["name"],
-                "prompt": p["prompt"],
-                "tests": p["tests"],
-                "stop_tokens": p["stop_tokens"],
-                "completions": comps[: args.n],
-                "model": args.model,
-                "temperature": args.temperature,
-            },
-        )
+        _write(args, p, comps[: args.n])
         print(f"[gen {i+1}/{len(todo)}] {p['name']}", flush=True)
+
+
+def _write(args, problem, completions):
+    append_jsonl(
+        args.out,
+        {
+            "name": problem["name"],
+            "prompt": problem["prompt"],
+            "tests": problem["tests"],
+            "stop_tokens": problem["stop_tokens"],
+            "completions": completions,
+            "model": args.model,
+            "temperature": args.temperature,
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +250,7 @@ def main():
         p.add_argument(
             "--batch_size", type=int, default=8, help="1回の generate で並べる本数（VRAM に応じて）"
         )
+        p.add_argument("--ckpt", type=Path, help="評価する学習チェックポイント（LoRA）")
         p.add_argument("--load_in_4bit", action="store_true", help="bitsandbytes NF4 で読み込む")
         p.add_argument(
             "--trust_remote_code",

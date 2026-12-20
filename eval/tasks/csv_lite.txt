@@ -1,0 +1,173 @@
+=== spec.md ===
+# csv_lite
+
+Read and write CSV (RFC 4180). Crate name: `csv_lite`.
+
+```rust
+pub fn parse(input: &str) -> Result<Vec<Vec<String>>, CsvError>;
+pub fn write(records: &[Vec<String>]) -> String;
+pub enum CsvError { UnterminatedQuote { line: usize }, UnexpectedQuote { line: usize }, TextAfterQuote { line: usize } }
+```
+
+- `CsvError` implements `Debug`, `Clone`, `PartialEq`, `Eq`, `Display` and `std::error::Error`. `line` is the 1-based input line; for `UnterminatedQuote` it is the line on which the quoted field starts.
+- Records end with `\n` or `\r\n`; the last line break is optional. An empty input has no records. An empty line is a record with one empty field.
+- A field that starts with `"` is quoted: it may contain commas, line breaks (kept as they are) and `""` for one quote. After the closing quote only a comma, a line break or the end may follow (`TextAfterQuote`). A quote inside an unquoted field gives `UnexpectedQuote`.
+- A `\r` that is not followed by `\n` is ordinary text.
+- `write` ends every record with `\n` and quotes a field only if it contains a comma, a quote, `\n` or `\r`.
+=== end ===
+=== hidden.rs ===
+use csv_lite::{parse, write, CsvError};
+
+fn rows(input: &str) -> Vec<Vec<String>> {
+    parse(input).unwrap()
+}
+
+#[test]
+fn parses_plain_records() {
+    assert_eq!(rows("a,b\nc,d\n"), [["a", "b"], ["c", "d"]]);
+    assert_eq!(rows("a,b\r\nc,d"), [["a", "b"], ["c", "d"]]);
+    assert_eq!(rows("a,,\n"), [["a", "", ""]]);
+    assert!(rows("").is_empty());
+    assert_eq!(rows("\n"), [[""]]);
+    assert_eq!(rows("a\n\nb"), [["a"], [""], ["b"]]);
+    assert_eq!(rows("a\rb"), [["a\rb"]]);
+    assert_eq!(rows("a\n,"), [vec!["a"], vec!["", ""]]);
+}
+
+#[test]
+fn parses_quotes() {
+    assert_eq!(rows("\"a,b\",\"say \"\"hi\"\"\"\n"), [["a,b", "say \"hi\""]]);
+    assert_eq!(rows("\"x\ny\r\nz\",1"), [["x\ny\r\nz", "1"]]);
+    assert_eq!(rows("\"\",\"\"\"\""), [["", "\""]]);
+    assert_eq!(rows(" a , é "), [[" a ", " é "]]);
+}
+
+#[test]
+fn reports_errors() {
+    assert_eq!(parse("a\n\"b\nc"), Err(CsvError::UnterminatedQuote { line: 2 }));
+    assert_eq!(parse("a\nb\"c"), Err(CsvError::UnexpectedQuote { line: 2 }));
+    assert_eq!(parse("\"x\ny\"z"), Err(CsvError::TextAfterQuote { line: 2 }));
+    let _: &dyn std::error::Error = &CsvError::UnexpectedQuote { line: 1 };
+}
+
+#[test]
+fn writes_and_reads_back() {
+    let records = vec![
+        vec!["a".to_string(), "b,c".into(), "d\"e".into()],
+        vec!["".into()],
+        vec!["x\r\ny".into(), " ".into()],
+    ];
+    let text = write(&records);
+    assert_eq!(text, "a,\"b,c\",\"d\"\"e\"\n\n\"x\r\ny\", \n");
+    assert_eq!(rows(&text), records);
+    assert_eq!(write(&[]), "");
+}
+=== end ===
+=== reference.rs ===
+//! Read and write CSV (RFC 4180).
+
+use std::fmt;
+
+/// Why the input is not valid CSV. Lines are counted from 1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CsvError {
+    UnterminatedQuote { line: usize },
+    UnexpectedQuote { line: usize },
+    TextAfterQuote { line: usize },
+}
+
+impl fmt::Display for CsvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnterminatedQuote { line } => write!(f, "line {line}: quote is never closed"),
+            Self::UnexpectedQuote { line } => write!(f, "line {line}: quote inside a field"),
+            Self::TextAfterQuote { line } => write!(f, "line {line}: text after a closing quote"),
+        }
+    }
+}
+
+impl std::error::Error for CsvError {}
+
+/// Splits a quoted field (without its opening quote) into its value and the rest.
+fn quoted(mut rest: &str) -> Option<(String, &str)> {
+    let mut field = String::new();
+    loop {
+        let (text, after) = rest.split_once('"')?;
+        field.push_str(text);
+        match after.strip_prefix('"') {
+            Some(after) => {
+                field.push('"');
+                rest = after;
+            }
+            None => return Some((field, after)),
+        }
+    }
+}
+
+/// Length of the unquoted field at the start of `text`.
+fn plain_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    (0..bytes.len())
+        .find(|&i| matches!(bytes[i], b',' | b'\n') || bytes[i..].starts_with(b"\r\n"))
+        .unwrap_or(bytes.len())
+}
+
+/// Parses all records.
+pub fn parse(input: &str) -> Result<Vec<Vec<String>>, CsvError> {
+    let mut records = Vec::new();
+    let mut record = Vec::new();
+    let mut rest = input;
+    let mut line = 1;
+
+    while !rest.is_empty() || !record.is_empty() {
+        if let Some(inner) = rest.strip_prefix('"') {
+            let (field, after) = quoted(inner).ok_or(CsvError::UnterminatedQuote { line })?;
+            line += field.matches('\n').count();
+            record.push(field);
+            rest = after;
+        } else {
+            let (field, after) = rest.split_at(plain_len(rest));
+            if field.contains('"') {
+                return Err(CsvError::UnexpectedQuote { line });
+            }
+            record.push(field.to_string());
+            rest = after;
+        }
+
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix('\n')) {
+            rest = after;
+            line += 1;
+        } else if !rest.is_empty() {
+            return Err(CsvError::TextAfterQuote { line });
+        }
+        records.push(std::mem::take(&mut record));
+    }
+
+    Ok(records)
+}
+
+/// Writes records; fields are quoted only when needed.
+pub fn write(records: &[Vec<String>]) -> String {
+    let mut out = String::new();
+    for record in records {
+        for (i, field) in record.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            if field.contains([',', '"', '\n', '\r']) {
+                out.push('"');
+                out.push_str(&field.replace('"', "\"\""));
+                out.push('"');
+            } else {
+                out.push_str(field);
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+=== end ===

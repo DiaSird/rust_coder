@@ -6,6 +6,7 @@ those of the original crate (Jaccard).
 
 Generation (GPU) and scoring (sandbox) are separate steps:
     python eval/agent_eval.py generate --model Qwen/Qwen3.5-4B --load_in_4bit
+    python eval/agent_eval.py generate --model round1 --ckpt <file.ckpt> --load_in_4bit
     python eval/agent_eval.py score --model Qwen/Qwen3.5-4B
 Results: runs/agent_eval/coder.<model>.{completions,results}.jsonl
 """
@@ -24,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "eval"))
 
 from agent.answer import CODER_PROMPT, STD_ONLY, has_placeholder, split_files  # noqa: E402
-from hf_types import as_generating  # noqa: E402
+from hf_types import complete, load_base, load_checkpoint  # noqa: E402
 
 OUT = ROOT / "runs" / "agent_eval"
 _ENV = "export CARGO_HOME=$PWD/.cargo-home CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=never;"
@@ -83,54 +84,28 @@ def jaccard(a: set[str], b: set[str]) -> float:
 
 
 class Generator:
-    def __init__(self, model: str, load_in_4bit: bool, max_new_tokens: int):
-        import torch
-        from transformers import (
-            AutoModelForCausalLM,
-            AutoTokenizer,
-            BitsAndBytesConfig,
-        )
+    def __init__(self, model: str, ckpt: Path | None, load_in_4bit: bool, max_new_tokens: int):
+        from transformers import AutoTokenizer
 
-        self.torch = torch
+        if ckpt is None:
+            self.model = load_base(model, load_in_4bit)
+        else:
+            self.model, model = load_checkpoint(ckpt, load_in_4bit)
+
         self.tok = AutoTokenizer.from_pretrained(model)
-        quant = (
-            BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16,
-            )
-            if load_in_4bit
-            else None
-        )
-        model_ = AutoModelForCausalLM.from_pretrained(
-            model,
-            dtype=torch.bfloat16,
-            quantization_config=quant,
-            use_kernels=False,  # hub kernels break with this triton build
-            device_map="cuda",
-        )
-        model_.eval()
-        self.model = as_generating(model_)
         self.max_new_tokens = max_new_tokens
 
-    def __call__(self, prompt: str) -> str:
-        msgs = [{"role": "user", "content": prompt}]
-        text = self.tok.apply_chat_template(
-            msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
-        )
-        ids = self.tok(text, return_tensors="pt", add_special_tokens=False).input_ids.cuda()
-        pad = self.tok.pad_token_id if self.tok.pad_token_id is not None else self.tok.eos_token_id
-
-        with self.torch.no_grad():
-            out = self.model.generate(
-                ids,
-                attention_mask=self.torch.ones_like(ids),
-                max_new_tokens=self.max_new_tokens,
-                do_sample=False,
-                pad_token_id=pad,
+    def __call__(self, prompts: list[str]) -> list[str]:
+        texts = [
+            self.tok.apply_chat_template(
+                [{"role": "user", "content": prompt}],
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=False,
             )
-
-        return clean(self.tok.decode(out[0][ids.shape[1] :], skip_special_tokens=True))
+            for prompt in prompts
+        ]
+        return [clean(x) for x in complete(self.model, self.tok, texts, self.max_new_tokens)]
 
 
 def _crates(limit: int | None) -> list[dict]:
@@ -161,11 +136,13 @@ def generate(args: argparse.Namespace) -> None:
     if not todo:
         return
 
-    gen = Generator(args.model, args.load_in_4bit, args.max_new_tokens)
-    for c in todo:
-        answer = gen(CODER_PROMPT.format(spec=c["spec"], libraries=STD_ONLY))
-        _append(comp_path, {"name": c["name"], "crate": answer})
-        print(c["name"], flush=True)
+    gen = Generator(args.model, args.ckpt, args.load_in_4bit, args.max_new_tokens)
+    for start in range(0, len(todo), args.batch_size):
+        batch = todo[start : start + args.batch_size]
+        prompts = [CODER_PROMPT.format(spec=c["spec"], libraries=STD_ONLY) for c in batch]
+        for c, answer in zip(batch, gen(prompts)):
+            _append(comp_path, {"name": c["name"], "crate": answer})
+            print(c["name"], flush=True)
 
 
 def _append(path: Path, row: dict) -> None:
@@ -235,11 +212,13 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("generate", "score"):
         p = sub.add_parser(name)
-        p.add_argument("--model", required=True)
+        p.add_argument("--model", required=True, help="model, or a name for the --ckpt results")
 
         if name == "generate":
+            p.add_argument("--ckpt", type=Path, help="training checkpoint (LoRA) to evaluate")
             p.add_argument("--load_in_4bit", action="store_true")
             p.add_argument("--max_new_tokens", type=int, default=4096)
+            p.add_argument("--batch_size", type=int, default=4)
             p.add_argument("--limit", type=int, default=None)
 
     args = ap.parse_args(argv)

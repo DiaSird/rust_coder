@@ -1,0 +1,245 @@
+=== spec.md ===
+# bus_lite
+
+A thread-safe publish/subscribe bus. Crate name: `bus_lite`.
+
+```rust
+impl<T: Clone + Send + 'static> Bus<T> {                 // also Clone (same bus), Default
+    pub fn new() -> Self;
+    pub fn subscribe(&self, topic: &str) -> Subscription<T>;
+    pub fn publish(&self, topic: &str, message: T) -> usize; // number of subscribers reached
+    pub fn subscriber_count(&self, topic: &str) -> usize;
+}
+impl<T> Subscription<T> {
+    pub fn try_recv(&self) -> Option<T>;                 // does not block
+    pub fn recv_timeout(&self, timeout: std::time::Duration) -> Option<T>;
+    pub fn topic(&self) -> &str;
+}
+```
+
+- Every subscriber of the topic gets its own copy of each message published after it subscribed, in the order of publishing.
+- The topic `*` in `subscribe` receives the messages of all topics; it counts as a subscriber of every topic in `publish` and `subscriber_count`.
+- Dropping a `Subscription` unsubscribes it at once.
+- `Bus<T>` is `Send + Sync`, `Subscription<T>` is `Send`.
+- `recv_timeout` waits until a message arrives or the time is over. If all clones of the bus are gone, it returns the messages that are left and then `None` without waiting.
+=== end ===
+=== hidden.rs ===
+use bus_lite::{Bus, Subscription};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[test]
+fn delivers_to_every_subscriber_of_the_topic() {
+    let bus = Bus::new();
+    let (a, b, other) = (bus.subscribe("x"), bus.subscribe("x"), bus.subscribe("y"));
+    assert_eq!(bus.publish("x", 1), 2);
+    assert_eq!(bus.publish("x", 2), 2);
+    assert_eq!(bus.publish("nobody", 3), 0);
+    for s in [&a, &b] {
+        assert_eq!((s.try_recv(), s.try_recv(), s.try_recv()), (Some(1), Some(2), None));
+    }
+    assert_eq!(other.try_recv(), None);
+    assert_eq!(a.topic(), "x");
+    assert_eq!(bus.subscribe("x").try_recv(), None);
+}
+
+#[test]
+fn star_receives_everything() {
+    let bus: Bus<String> = Bus::default();
+    let all = bus.subscribe("*");
+    let x = bus.subscribe("x");
+    assert_eq!(bus.publish("x", "1".into()), 2);
+    assert_eq!(bus.publish("y", "2".into()), 1);
+    assert_eq!((all.try_recv(), all.try_recv()), (Some("1".into()), Some("2".into())));
+    assert_eq!((x.try_recv(), x.try_recv()), (Some("1".into()), None));
+    assert_eq!((bus.subscriber_count("x"), bus.subscriber_count("y")), (2, 1));
+}
+
+#[test]
+fn dropping_unsubscribes() {
+    let bus = Bus::new();
+    let a = bus.subscribe("x");
+    let b = bus.clone().subscribe("x");
+    assert_eq!(bus.subscriber_count("x"), 2);
+    drop(a);
+    assert_eq!(bus.subscriber_count("x"), 1);
+    assert_eq!(bus.publish("x", 1), 1);
+    drop(b);
+    assert_eq!(bus.publish("x", 1), 0);
+}
+
+#[test]
+fn waits_for_messages() {
+    let bus = Bus::new();
+    let s = bus.subscribe("x");
+    let start = Instant::now();
+    assert_eq!(s.recv_timeout(Duration::from_millis(60)), None);
+    assert!(start.elapsed() >= Duration::from_millis(55));
+    let sender = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        bus.publish("x", 7);
+        bus.publish("x", 8);
+    });
+    assert_eq!(s.recv_timeout(Duration::from_secs(20)), Some(7));
+    sender.join().unwrap();
+    let start = Instant::now();
+    assert_eq!(s.recv_timeout(Duration::from_secs(20)), Some(8));
+    assert_eq!(s.recv_timeout(Duration::from_secs(20)), None);
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn works_across_threads() {
+    fn sync<T: Send + Sync>(_: &T) {}
+    fn send<T: Send>(_: &T) {}
+    let bus = Bus::new();
+    let s: Subscription<u64> = bus.subscribe("n");
+    sync(&bus);
+    send(&s);
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let bus = bus.clone();
+            thread::spawn(move || (0..1000).for_each(|i| assert_eq!(bus.publish("n", i), 1)))
+        })
+        .collect();
+    workers.into_iter().for_each(|w| w.join().unwrap());
+    let mut sum = 0;
+    while let Some(i) = s.try_recv() {
+        sum += i;
+    }
+    assert_eq!(sum, 4 * 999 * 1000 / 2);
+}
+=== end ===
+=== reference.rs ===
+//! A thread-safe publish/subscribe bus.
+
+use std::collections::BTreeMap;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+const ALL_TOPICS: &str = "*";
+
+struct Entry<T> {
+    topic: String,
+    sender: Sender<T>,
+}
+
+struct Registry<T> {
+    next_id: u64,
+    /// Ordered by the time of subscription.
+    entries: BTreeMap<u64, Entry<T>>,
+}
+
+impl<T> Registry<T> {
+    fn subscribers<'a>(&'a self, topic: &'a str) -> impl Iterator<Item = &'a Entry<T>> {
+        self.entries
+            .values()
+            .filter(move |entry| entry.topic == topic || entry.topic == ALL_TOPICS)
+    }
+}
+
+/// The registry is never left half-changed, so a poisoned lock is still usable.
+fn lock<T>(registry: &Mutex<Registry<T>>) -> MutexGuard<'_, Registry<T>> {
+    registry.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sends messages to the subscribers of a topic. Clones are the same bus.
+pub struct Bus<T> {
+    registry: Arc<Mutex<Registry<T>>>,
+}
+
+impl<T> Clone for Bus<T> {
+    fn clone(&self) -> Self {
+        Self {
+            registry: Arc::clone(&self.registry),
+        }
+    }
+}
+
+impl<T> Default for Bus<T> {
+    fn default() -> Self {
+        Self {
+            registry: Arc::new(Mutex::new(Registry {
+                next_id: 0,
+                entries: BTreeMap::new(),
+            })),
+        }
+    }
+}
+
+impl<T: Clone + Send + 'static> Bus<T> {
+    /// A bus without subscribers.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Receives the messages of a topic, or of all topics for `*`.
+    pub fn subscribe(&self, topic: &str) -> Subscription<T> {
+        let (sender, receiver) = channel();
+        let mut registry = lock(&self.registry);
+        let id = registry.next_id;
+        registry.next_id += 1;
+        registry.entries.insert(
+            id,
+            Entry {
+                topic: topic.to_string(),
+                sender,
+            },
+        );
+        Subscription {
+            id,
+            topic: topic.to_string(),
+            receiver,
+            registry: Arc::downgrade(&self.registry),
+        }
+    }
+
+    /// Sends a message. Returns the number of subscribers that got it.
+    pub fn publish(&self, topic: &str, message: T) -> usize {
+        lock(&self.registry)
+            .subscribers(topic)
+            .filter(|entry| entry.sender.send(message.clone()).is_ok())
+            .count()
+    }
+
+    /// Number of subscribers that a message of this topic reaches.
+    pub fn subscriber_count(&self, topic: &str) -> usize {
+        lock(&self.registry).subscribers(topic).count()
+    }
+}
+
+/// Receives messages until it is dropped.
+pub struct Subscription<T> {
+    id: u64,
+    topic: String,
+    receiver: Receiver<T>,
+    /// Weak: the senders must go away together with the last bus.
+    registry: Weak<Mutex<Registry<T>>>,
+}
+
+impl<T> Subscription<T> {
+    /// The next message, if there is one already.
+    pub fn try_recv(&self) -> Option<T> {
+        self.receiver.try_recv().ok()
+    }
+
+    /// Waits for the next message.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<T> {
+        self.receiver.recv_timeout(timeout).ok()
+    }
+
+    /// The topic given to [`Bus::subscribe`].
+    pub fn topic(&self) -> &str {
+        &self.topic
+    }
+}
+
+impl<T> Drop for Subscription<T> {
+    fn drop(&mut self) {
+        if let Some(registry) = self.registry.upgrade() {
+            lock(&registry).entries.remove(&self.id);
+        }
+    }
+}
+=== end ===

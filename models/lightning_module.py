@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from typing import cast
+from pathlib import Path
+from typing import Any, cast
 
 import pytorch_lightning as pl
 import torch
@@ -76,6 +77,26 @@ def chunked_causal_lm_loss(
     return total / count.clamp(min=1)
 
 
+def read_checkpoint(path: str | Path) -> dict[str, Any]:
+    return torch.load(path, map_location="cpu", weights_only=False, mmap=True)
+
+
+def load_trained(
+    checkpoint: Mapping[str, Any], load_in_4bit: bool, implementation: str | None = None
+) -> RustCoderModule:
+    """The trained model of a checkpoint, ready to generate text."""
+    hparams = {k: v for k, v in checkpoint["hyper_parameters"].items() if not k.startswith("_")}
+    hparams |= {"gradient_checkpointing": False, "load_in_4bit": load_in_4bit, "init_from": None}
+    if implementation:
+        hparams["implementation"] = implementation
+
+    module = RustCoderModule(**hparams)
+    module.configure_model()
+    module.load_trained_weights(checkpoint["state_dict"])
+    module.peft.eval()
+    return module
+
+
 class RustCoderModule(pl.LightningModule):
     """
     Args:
@@ -89,6 +110,9 @@ class RustCoderModule(pl.LightningModule):
             only). Both use the same weight names, so LoRA checkpoints fit either one.
         new_modules: Only with "custom": parts of the names of modules you added to
             models/qwen35, e.g. [".my_adapter."]. They are trained along with the LoRA.
+        init_from: Checkpoint of an earlier run whose LoRA weights are the starting point of
+            this one (new optimizer, step 0). To continue an interrupted run, use
+            ``--ckpt_path`` instead.
         load_in_4bit: QLoRA. Load the frozen base in bitsandbytes NF4 (for the 4B
             coder on a 6 GB GPU). Use with ``trainer.precision: bf16-mixed``.
         use_kernels: Let transformers swap in Hugging Face Hub kernels. Off by
@@ -123,6 +147,7 @@ class RustCoderModule(pl.LightningModule):
         load_in_4bit: bool = False,
         implementation: str = "transformers",
         new_modules: list[str] | None = None,
+        init_from: str | None = None,
     ) -> None:
         super().__init__()
         self.save_hyperparameters()
@@ -144,6 +169,7 @@ class RustCoderModule(pl.LightningModule):
         self.load_in_4bit = load_in_4bit
         self.implementation = implementation
         self.new_modules = tuple(new_modules or ())
+        self.init_from = init_from
         # Checkpoints store only LoRA weights; the frozen base comes from model_name.
         self.strict_loading = False
         self.model: PeftModel | None = None
@@ -165,6 +191,9 @@ class RustCoderModule(pl.LightningModule):
         # checkpointing is skipped unless the module is in training mode.
         peft_model.train()
         self.model = peft_model
+        if self.init_from:
+            self.load_trained_weights(read_checkpoint(self.init_from)["state_dict"])
+            print(f"[model] starting from the weights of {self.init_from}", flush=True)
 
         trainable = sum(p.numel() for p in peft_model.parameters() if p.requires_grad)
         total = sum(p.numel() for p in peft_model.parameters())
@@ -172,6 +201,13 @@ class RustCoderModule(pl.LightningModule):
             f"[model] trainable {trainable / 1e6:.1f}M / {total / 1e6:.1f}M parameters",
             flush=True,
         )
+
+    def load_trained_weights(self, state: Mapping[str, torch.Tensor]) -> None:
+        """Load the LoRA weights of a checkpoint; fails when some are missing."""
+        if missing := [k for k in self.state_dict() if "lora_" in k and k not in state]:
+            raise RuntimeError(f"the checkpoint does not match the model: no {missing[0]}")
+
+        self.load_state_dict(state, strict=False)
 
     def _build_custom(self) -> PeftModel:
         """Our own model code (models/qwen35) with LoRA on top."""

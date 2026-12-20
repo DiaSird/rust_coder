@@ -66,7 +66,11 @@ def sft_example(
     Pairs longer than ``seq_len`` come back empty and are filtered out.
     """
     msgs = [{"role": "user", "content": example[prompt_field]}]
-    prompt = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+    # Same prompt as in serve/chat.py and eval/agent_eval.py: the answer follows an empty
+    # thinking block. Without the flag, Qwen3.5 leaves an open "<think>" before the answer.
+    prompt = tokenizer.apply_chat_template(
+        msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
+    )
     p_ids = tokenizer(prompt, add_special_tokens=False)["input_ids"]
     r_ids = tokenizer(example[response_field] + tokenizer.eos_token, add_special_tokens=False)[
         "input_ids"
