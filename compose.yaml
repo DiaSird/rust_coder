@@ -1,6 +1,6 @@
 # Build:  docker compose build
 # Shell:  docker compose run --rm train bash
-# Train:  docker compose run --rm train python train.py fit -c configs/cpt_qwen35_0.8b.yaml
+# Train:  docker compose run --rm train python train.py fit -c configs/coder_qwen35_4b.yaml
 services:
   # Image for the isolated verifier. Containers are started on demand by eval/sandbox.py
   # with --network none / --read-only / --cap-drop ALL; this entry only builds the image.
@@ -44,4 +44,3 @@ services:
       RUST_CODER_MAX_VRAM_GB: "5"
       RV_BACKEND: docker
       RV_WORKERS: "4"
-

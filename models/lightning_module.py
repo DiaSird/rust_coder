@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from typing import cast
 
 import pytorch_lightning as pl
 import torch
@@ -30,6 +31,8 @@ from torch.optim import Optimizer
 from torch.utils.checkpoint import checkpoint
 from transformers import BitsAndBytesConfig, PreTrainedModel
 from transformers.modeling_outputs import BaseModelOutputWithPast
+
+from models.qwen35.model import Qwen35ForCausalLM
 
 IGNORE_INDEX = -100
 
@@ -82,8 +85,12 @@ class RustCoderModule(pl.LightningModule):
         target_modules: "all-linear" or a list of module names.
         gradient_checkpointing: Recompute activations in the backward pass.
         attn_implementation: "sdpa" (default) or "eager" / "flash_attention_2".
+        implementation: "transformers", or "custom" for our own models/qwen35 (Qwen3.5
+            only). Both use the same weight names, so LoRA checkpoints fit either one.
+        new_modules: Only with "custom": parts of the names of modules you added to
+            models/qwen35, e.g. [".my_adapter."]. They are trained along with the LoRA.
         load_in_4bit: QLoRA. Load the frozen base in bitsandbytes NF4 (for the 4B
-            designer on a 6 GB GPU). Use with ``trainer.precision: bf16-mixed``.
+            coder on a 6 GB GPU). Use with ``trainer.precision: bf16-mixed``.
         use_kernels: Let transformers swap in Hugging Face Hub kernels. Off by
             default: with the image's triton they fail to import.
         lr: Peak learning rate (CPT 2e-4 / SFT 1e-4).
@@ -98,7 +105,7 @@ class RustCoderModule(pl.LightningModule):
 
     def __init__(
         self,
-        model_name: str = "Qwen/Qwen3.5-0.8B-Base",
+        model_name: str = "Qwen/Qwen3.5-4B",
         lora_r: int = 64,
         lora_alpha: int = 128,
         lora_dropout: float = 0.0,
@@ -114,6 +121,8 @@ class RustCoderModule(pl.LightningModule):
         betas: tuple[float, float] = (0.9, 0.95),
         loss_chunk_size: int = 256,
         load_in_4bit: bool = False,
+        implementation: str = "transformers",
+        new_modules: list[str] | None = None,
     ) -> None:
         super().__init__()
         self.save_hyperparameters()
@@ -133,6 +142,8 @@ class RustCoderModule(pl.LightningModule):
         self.betas = (float(betas[0]), float(betas[1]))
         self.loss_chunk_size = loss_chunk_size
         self.load_in_4bit = load_in_4bit
+        self.implementation = implementation
+        self.new_modules = tuple(new_modules or ())
         # Checkpoints store only LoRA weights; the frozen base comes from model_name.
         self.strict_loading = False
         self.model: PeftModel | None = None
@@ -143,8 +154,74 @@ class RustCoderModule(pl.LightningModule):
         if self.model is not None:
             return
 
+        if self.implementation == "custom":
+            peft_model = self._build_custom()
+        elif self.implementation == "transformers":
+            peft_model = self._build_transformers()
+        else:
+            raise ValueError(f"unknown implementation {self.implementation!r}")
+
+        # HF loads in eval mode; Lightning keeps module modes, and gradient
+        # checkpointing is skipped unless the module is in training mode.
+        peft_model.train()
+        self.model = peft_model
+
+        trainable = sum(p.numel() for p in peft_model.parameters() if p.requires_grad)
+        total = sum(p.numel() for p in peft_model.parameters())
+        print(
+            f"[model] trainable {trainable / 1e6:.1f}M / {total / 1e6:.1f}M parameters",
+            flush=True,
+        )
+
+    def _build_custom(self) -> PeftModel:
+        """Our own model code (models/qwen35) with LoRA on top."""
+        from peft import LoraConfig
+
+        from models.qwen35 import load_pretrained
+
+        base = load_pretrained(
+            self.model_name,
+            device=f"cuda:{torch.cuda.current_device()}" if self.load_in_4bit else "cpu",
+            load_in_4bit=self.load_in_4bit,
+            new_modules=self.new_modules,
+        )
+        base.model.gradient_checkpointing = self.gradient_checkpointing
+
+        # PEFT knows "all-linear" only for transformers models, so list the layers here.
+        targets = self.target_modules
+        if targets == "all-linear":
+            targets = [
+                name
+                for name, module in base.named_modules()
+                if isinstance(module, nn.Linear)
+                and module is not base.lm_head
+                and not self._is_new(name + ".")
+            ]
+
+        lora = LoraConfig(
+            r=self.lora_r,
+            lora_alpha=self.lora_alpha,
+            lora_dropout=self.lora_dropout,
+            target_modules=targets,
+        )
+        # PEFT's type hints only mention transformers models; any nn.Module works.
+        peft_model = PeftModel(cast(PreTrainedModel, base), lora)
+
+        for name, parameter in peft_model.named_parameters():
+            if self._is_new(name):
+                parameter.requires_grad_(True)
+
+        return peft_model
+
+    def _is_new(self, name: str) -> bool:
+        return any(part in name for part in self.new_modules)
+
+    def _build_transformers(self) -> PeftModel:
         from peft import LoraConfig, get_peft_model
         from transformers import AutoModelForCausalLM
+
+        if self.new_modules:
+            raise ValueError('new_modules needs implementation: "custom"')
 
         # Qwen3.5 is published with a vision encoder; AutoModelForCausalLM loads
         # the text part. Adjust here if a model card requires another class.
@@ -175,17 +252,7 @@ class RustCoderModule(pl.LightningModule):
         )
         peft_model = get_peft_model(base, lora)
         assert isinstance(peft_model, PeftModel)
-
-        # HF loads in eval mode; Lightning keeps module modes, and HF skips
-        # gradient checkpointing unless the module is in training mode.
-        peft_model.train()
-        self.model = peft_model
-        trainable = sum(p.numel() for p in peft_model.parameters() if p.requires_grad)
-        total = sum(p.numel() for p in peft_model.parameters())
-        print(
-            f"[model] trainable {trainable / 1e6:.1f}M / {total / 1e6:.1f}M parameters",
-            flush=True,
-        )
+        return peft_model
 
     def _quant_config(self) -> BitsAndBytesConfig | None:
         if not self.load_in_4bit:
@@ -205,6 +272,11 @@ class RustCoderModule(pl.LightningModule):
 
         return self.model
 
+    def custom_model(self) -> Qwen35ForCausalLM | None:
+        """The models/qwen35 model, or None when transformers is used."""
+        base: nn.Module = self.peft.get_base_model()
+        return base if isinstance(base, Qwen35ForCausalLM) else None
+
     def _causal_lm(self) -> PreTrainedModel:
         base = self.peft.get_base_model()
         if not isinstance(base, PreTrainedModel):
@@ -217,6 +289,13 @@ class RustCoderModule(pl.LightningModule):
         self, input_ids: torch.Tensor, attention_mask: torch.Tensor, labels: torch.Tensor
     ) -> torch.Tensor:
         """Language-model loss (mean over label tokens)."""
+        custom = self.custom_model()
+        if custom is not None:
+            hidden = custom.model(input_ids, attention_mask)
+            return chunked_causal_lm_loss(
+                hidden, labels, custom.lm_head.weight, self.loss_chunk_size
+            )
+
         causal_lm = self._causal_lm()
         decoder = causal_lm.get_decoder()
         if not isinstance(decoder, nn.Module):

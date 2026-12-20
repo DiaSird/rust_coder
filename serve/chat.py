@@ -14,6 +14,9 @@ whenever training saves a new one); "base" is the same model with the LoRA switc
 The model is loaded on the first request and dropped after --idle_minutes, so the
 server costs little memory while nobody is chatting. One request runs at a time.
 On the GPU the model is 4-bit (NF4), so that it fits next to a running training job.
+
+``--implementation custom`` runs our own model code (models/qwen35) instead of transformers.
+The texts of the page are in locales/<language>.json.
 """
 
 from __future__ import annotations
@@ -21,21 +24,31 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
 if TYPE_CHECKING:
+    from torch import Tensor
+    from transformers import PreTrainedTokenizerBase
+
     from models.lightning_module import RustCoderModule
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from utils.locales import read_asset  # noqa: E402
 
 PAGE = Path(__file__).with_name("chat.html")
 MODELS = ("latest", "base")
 MAX_BODY = 1_000_000
+REPETITION_PENALTY = 1.05  # a base model loops easily
 
 
 class BadRequest(ValueError):
@@ -106,8 +119,16 @@ class GenRequest:
 class Engine:
     """The base model with the newest LoRA checkpoint, loaded on demand."""
 
-    def __init__(self, ckpt_dir: Path, device: str, threads: int, idle_minutes: float) -> None:
+    def __init__(
+        self,
+        ckpt_dir: Path,
+        device: str,
+        threads: int,
+        idle_minutes: float,
+        implementation: str | None = None,
+    ) -> None:
         self.ckpt_dir, self.device, self.threads = ckpt_dir, device, threads
+        self.implementation = implementation  # None: the one used for training
         self.idle_seconds = idle_minutes * 60
         self.lock = threading.Lock()
         self.module: RustCoderModule | None = None
@@ -164,6 +185,9 @@ class Engine:
             hparams = {k: v for k, v in ckpt["hyper_parameters"].items() if not k.startswith("_")}
             # 4-bit weights leave room for the training run on the same GPU.
             hparams |= {"gradient_checkpointing": False, "load_in_4bit": self.device == "cuda"}
+            if self.implementation:
+                hparams["implementation"] = self.implementation
+
             module = RustCoderModule(**hparams)
             module.configure_model()
             module.peft.eval()
@@ -180,9 +204,56 @@ class Engine:
 
     def stream(self, req: GenRequest) -> Iterator[str]:
         """Yield text pieces. Closing the iterator stops the generation."""
+        from transformers import AutoTokenizer
+
+        with self.lock:
+            module = self._refresh()
+            tok = AutoTokenizer.from_pretrained(module.model_name)
+            text = req.prompt
+            if req.chat:
+                text = tok.apply_chat_template(
+                    req.messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+                )
+
+            ids = tok(text, return_tensors="pt", add_special_tokens=False).input_ids
+            generate = self._stream_transformers
+            if module.custom_model() is not None:
+                generate = self._stream_custom
+
+            lora = module.peft.disable_adapter() if req.model == "base" else nullcontext()
+            try:
+                with lora:
+                    yield from generate(module, tok, ids.to(self.device), req)
+            finally:
+                self.last_used = time.monotonic()
+
+    @staticmethod
+    def _end_ids(tok: PreTrainedTokenizerBase) -> tuple[int, ...]:
+        ids = (tok.convert_tokens_to_ids(t) for t in ("<|im_end|>", "<|endoftext|>"))
+        return tuple(i for i in ids if isinstance(i, int))
+
+    def _stream_custom(
+        self, module: RustCoderModule, tok: PreTrainedTokenizerBase, ids: Tensor, req: GenRequest
+    ) -> Iterator[str]:
+        """Generate with models/qwen35."""
+        model = module.custom_model()
+        assert model is not None
+        tokens = model.stream(
+            ids,
+            req.max_tokens,
+            req.temperature,
+            req.top_p,
+            eos_ids=self._end_ids(tok),
+            repetition_penalty=REPETITION_PENALTY,
+        )
+        yield from decode_pieces(tok, tokens)
+
+    def _stream_transformers(
+        self, module: RustCoderModule, tok: PreTrainedTokenizerBase, ids: Tensor, req: GenRequest
+    ) -> Iterator[str]:
+        """Generate with transformers, which needs a second thread for streaming."""
         import torch
         from transformers import (
-            AutoTokenizer,
             StoppingCriteria,
             StoppingCriteriaList,
             TextIteratorStreamer,
@@ -200,60 +271,64 @@ class Engine:
                 done = torch.full((input_ids.shape[0],), stop.is_set(), device=input_ids.device)
                 return cast("torch.BoolTensor", done)
 
-        with self.lock:
-            module = self._refresh()
-            tok = AutoTokenizer.from_pretrained(module.model_name)
-            text = req.prompt
+        # AutoTokenizer always returns this kind; the streamer asks for the exact class.
+        streamer = TextIteratorStreamer(tok, skip_prompt=True, skip_special_tokens=True)
+        options: dict[str, object] = {
+            "input_ids": ids,
+            "attention_mask": torch.ones_like(ids),
+            "max_new_tokens": req.max_tokens,
+            "use_cache": True,  # the training module turns it off in the config
+            "eos_token_id": list(self._end_ids(tok)),
+            "pad_token_id": tok.convert_tokens_to_ids("<|endoftext|>"),
+            "repetition_penalty": REPETITION_PENALTY,
+            "streamer": streamer,
+            "stopping_criteria": StoppingCriteriaList([Stopped()]),
+            "do_sample": req.temperature > 0,
+        }
+        if req.temperature > 0:
+            options |= {"temperature": req.temperature, "top_p": req.top_p}
 
-            if req.chat:
-                text = tok.apply_chat_template(
-                    req.messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
-                )
+        errors: list[Exception] = []
 
-            ids = tok(text, return_tensors="pt", add_special_tokens=False).input_ids
-            ends = {tok.convert_tokens_to_ids(t) for t in ("<|im_end|>", "<|endoftext|>")}
-            streamer = TextIteratorStreamer(tok, skip_prompt=True, skip_special_tokens=True)
-            errors: list[Exception] = []
-            kwargs = {
-                "input_ids": ids.to(self.device),
-                "attention_mask": torch.ones_like(ids).to(self.device),
-                "max_new_tokens": req.max_tokens,
-                "use_cache": True,  # the training module turns it off in the config
-                "eos_token_id": [i for i in ends if i is not None],
-                "pad_token_id": tok.convert_tokens_to_ids("<|endoftext|>"),
-                "repetition_penalty": 1.05,  # a base model loops easily
-                "streamer": streamer,
-                "stopping_criteria": StoppingCriteriaList([Stopped()]),
-            }
-
-            if req.temperature > 0:
-                kwargs |= {"do_sample": True, "temperature": req.temperature, "top_p": req.top_p}
-            else:
-                kwargs |= {"do_sample": False}
-
-            def run() -> None:
-                peft = module.peft
-                try:
-                    with peft.disable_adapter() if req.model == "base" else nullcontext():
-                        with torch.no_grad():
-                            peft.generate(**kwargs)
-                except Exception as e:  # handed to the request thread below
-                    errors.append(e)
-                    streamer.end()
-
-            worker = threading.Thread(target=run, daemon=True)
-            worker.start()
+        def run() -> None:
             try:
-                for piece in streamer:
-                    if piece:
-                        yield piece
+                with torch.no_grad():
+                    module.peft.generate(**options)
+            except Exception as e:  # handed to the request thread below
+                errors.append(e)
+                streamer.end()
 
-                if errors:
-                    raise RuntimeError(str(errors[0])) from errors[0]
-            finally:
-                stop.set()
-                worker.join()
-                self.last_used = time.monotonic()
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        try:
+            for piece in streamer:
+                if piece:
+                    yield piece
+
+            if errors:
+                raise RuntimeError(str(errors[0])) from errors[0]
+        finally:
+            stop.set()
+            worker.join()
+
+
+def decode_pieces(tok: PreTrainedTokenizerBase, tokens: Iterable[int]) -> Iterator[str]:
+    """Turn token ids into text pieces, waiting while a character is still incomplete."""
+    ids: list[int] = []
+    sent = 0
+    text = ""
+
+    for token in tokens:
+        ids.append(token)
+        text = str(tok.decode(ids, skip_special_tokens=True))
+        if text.endswith("\ufffd"):  # e.g. half of a Japanese character
+            continue
+        if len(text) > sent:
+            yield text[sent:]
+            sent = len(text)
+
+    if len(text) > sent:
+        yield text[sent:]
 
 
 def make_handler(engine: TextEngine) -> type[BaseHTTPRequestHandler]:
@@ -281,6 +356,8 @@ def make_handler(engine: TextEngine) -> type[BaseHTTPRequestHandler]:
             elif self.path == "/v1/models":
                 data = [{"id": m, "object": "model", "owned_by": "rust_coder"} for m in MODELS]
                 self._json(200, {"object": "list", "data": data, "status": engine.info()})
+            elif asset := read_asset(self.path):
+                self._send(200, *asset)
             else:
                 self._error(404, "not found")
 
@@ -372,9 +449,15 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Chat API for the model in training.")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8766)
-    ap.add_argument("--ckpt_dir", type=Path, default=Path("ckpt/cpt_qwen35_0.8b/checkpoints"))
+    ap.add_argument("--ckpt_dir", type=Path, default=Path("ckpt/coder_qwen35_4b/checkpoints"))
     ap.add_argument(
         "--device", choices=["cuda", "cpu"], default="cuda", help="cpu works but is very slow"
+    )
+    ap.add_argument(
+        "--implementation",
+        choices=["transformers", "custom"],
+        default=None,
+        help="custom: our own models/qwen35 (default: the one the checkpoint was trained with)",
     )
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--idle_minutes", type=float, default=10)
@@ -385,7 +468,7 @@ def main() -> None:
 
         limit_vram()  # RUST_CODER_MAX_VRAM_GB: never take the training run's memory
 
-    engine = Engine(a.ckpt_dir, a.device, a.threads, a.idle_minutes)
+    engine = Engine(a.ckpt_dir, a.device, a.threads, a.idle_minutes, a.implementation)
     print(f"[chat] http://{a.host}:{a.port}", flush=True)
     ThreadingHTTPServer((a.host, a.port), make_handler(engine)).serve_forever()
 

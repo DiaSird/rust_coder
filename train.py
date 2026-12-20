@@ -1,20 +1,19 @@
 """Training entry point (LightningCLI).
 
 Usage:
-    python train.py fit -c configs/cpt_qwen35_0.8b.yaml
-    python train.py fit -c configs/sft_qwen35_0.8b.yaml
-    python train.py fit -c configs/cpt_qwen35_0.8b.yaml --trainer.max_steps 20   # smoke test
+    python train.py fit -c configs/coder_qwen35_4b.yaml
+    python train.py fit -c configs/coder_qwen35_4b.yaml --trainer.max_steps 20   # smoke test
 
 Resume an interrupted run (LoRA weights, optimizer and step are restored):
     python train.py fit -c <same config.yaml> --ckpt_path <run>/checkpoints/last.ckpt
 Ctrl+C saves <checkpoints>/interrupted.ckpt before exiting (see utils/callbacks.py).
 
 Only download and tokenize the data (cached), without training:
-    python train.py cache -c configs/cpt_qwen35_0.8b.yaml
+    python train.py cache -c configs/coder_qwen35_4b.yaml
 
 Merge the LoRA weights of a checkpoint into the base model (Hugging Face folder),
 for evaluation (eval/eval_multiple.py --model <out>) or as the next stage's base:
-    python train.py export --ckpt <.ckpt> --out outputs/export/cpt
+    python train.py export --ckpt <.ckpt> --out outputs/export/coder
 (The LoRA settings and base model are read from the checkpoint; --model_name
 replaces the base model path, e.g. when it was trained on another machine.)
 """
@@ -102,6 +101,10 @@ def export(argv: list[str]) -> None:
     if a.model_name:
         hparams["model_name"] = a.model_name
 
+    # Both implementations use the same weight names; transformers writes the HF folder.
+    hparams["implementation"] = "transformers"
+    hparams["new_modules"] = None
+
     module = RustCoderModule(**hparams)
     module.configure_model()
 
@@ -111,6 +114,13 @@ def export(argv: list[str]) -> None:
         sys.exit(
             f"[export] checkpoint has no LoRA weights for {len(missing_lora)} tensors "
             f"(e.g. {missing_lora[0]}): base model and checkpoint do not match"
+        )
+
+    unknown = sorted(set(state) - set(module.state_dict()))
+    if unknown:
+        sys.exit(
+            f"[export] {len(unknown)} trained weights (e.g. {unknown[0]}) belong to modules "
+            "added in models/qwen35; a Hugging Face folder cannot hold them"
         )
 
     module.load_state_dict(state, strict=False)

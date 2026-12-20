@@ -84,6 +84,7 @@ class Qwen35ForCausalLM(nn.Module):
         self.model = Qwen35Model(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.mtp = MTP(config) if with_mtp else None
+        self.is_loaded_in_4bit = False  # PEFT reads this to pick its 4-bit LoRA layer
         self.tie_weights()
 
     def tie_weights(self) -> None:
@@ -122,13 +123,18 @@ class Qwen35ForCausalLM(nn.Module):
         temperature: float = 0.0,
         top_p: float = 1.0,
         eos_ids: tuple[int, ...] = (),
+        repetition_penalty: float = 1.0,
     ) -> Iterator[int]:
         """Generate for one prompt of shape [1, tokens], yielding one token id at a time."""
         cache = Cache(self.model)
         next_input = input_ids
+        seen = input_ids[0]
+
         for _ in range(max_new_tokens):
             hidden = self.model(next_input, cache=cache)
             logits = self.lm_head(hidden[0, -1])
+            if repetition_penalty != 1.0:
+                logits = penalize_repetition(logits, seen, repetition_penalty)
 
             token = sample(logits, temperature, top_p)
             if token in eos_ids:
@@ -136,6 +142,7 @@ class Qwen35ForCausalLM(nn.Module):
 
             yield token
             next_input = input_ids.new_tensor([[token]])
+            seen = torch.cat((seen, next_input[0]))
 
     def generate(
         self,
@@ -148,6 +155,13 @@ class Qwen35ForCausalLM(nn.Module):
         """Like :meth:`stream`, but returns the prompt and all generated tokens at once."""
         new_tokens = list(self.stream(input_ids, max_new_tokens, temperature, top_p, eos_ids))
         return torch.cat((input_ids, input_ids.new_tensor([new_tokens])), dim=1)
+
+
+def penalize_repetition(logits: Tensor, seen: Tensor, penalty: float) -> Tensor:
+    """Make the tokens that already appeared less likely (penalty > 1)."""
+    scores = logits[seen]
+    lowered = torch.where(scores > 0, scores / penalty, scores * penalty)
+    return logits.scatter(0, seen, lowered)
 
 
 def sample(logits: Tensor, temperature: float, top_p: float) -> int:

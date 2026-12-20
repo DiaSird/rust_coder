@@ -44,23 +44,23 @@ pytest tests            # 学習パイプライン（小さなモデルで fit �
 
 ```bash
 # まず 5 問だけで動作確認
-python eval/eval_multiple.py run --model Qwen/Qwen3.5-0.8B-Base --dataset humaneval \
-    --limit 5 --out runs/qwen35-0.8b/humaneval.completions.jsonl
+python eval/eval_multiple.py run --model Qwen/Qwen3.5-4B --load_in_4bit --dataset humaneval \
+    --limit 5 --out runs/qwen35-4b/humaneval.completions.jsonl
 
 # 本番（greedy で pass@1）
-python eval/eval_multiple.py run --model Qwen/Qwen3.5-0.8B-Base --dataset humaneval \
-    --out runs/qwen35-0.8b/humaneval.completions.jsonl
+python eval/eval_multiple.py run --model Qwen/Qwen3.5-4B --load_in_4bit --dataset humaneval \
+    --out runs/qwen35-4b/humaneval.completions.jsonl
 
 # 論文と同じ条件（n=20, temperature=0.2 で pass@1 / pass@10）
-python eval/eval_multiple.py run --model Qwen/Qwen3.5-0.8B-Base --dataset humaneval \
-    --n 20 --temperature 0.2 --out runs/qwen35-0.8b/humaneval-t02.completions.jsonl
+python eval/eval_multiple.py run --model Qwen/Qwen3.5-4B --load_in_4bit --dataset humaneval \
+    --n 20 --temperature 0.2 --out runs/qwen35-4b/humaneval-t02.completions.jsonl
 ```
 
 - `generate` / `score` を別々に実行することもできます（`score` は標準ライブラリ + Docker だけで動くので、ホストでも実行可）。
 - 出力：`*.completions.jsonl`（生成結果）と `*.results.jsonl`（1 本ごとの `OK` / `CompileError` / `RuntimeError` / `Timeout`）。
   どちらも途中から再開できます。
-- 補完形式（プロンプトの続きを書かせる）なので、Base モデルの比較に向いています。
-- `--dataset mbpp` で MBPP 版。候補モデル（Qwen3.5-0.8B-Base / Maincoder-1B / Qwen2.5-Coder-0.5B）ごとに実行して比べてください。
+- 補完形式（プロンプトの続きを書かせる）の評価です。
+- `--dataset mbpp` で MBPP 版。
 
 ### 1-2. 自作課題セット（指示形式）
 
@@ -73,54 +73,50 @@ python eval/eval_multiple.py run --model Qwen/Qwen3.5-0.8B-Base --dataset humane
 実行：
 
 ```bash
-python eval/rust_verifier.py eval --model Qwen/Qwen3.5-0.8B-Base --problems problems.jsonl
+python eval/rust_verifier.py eval --model outputs/export/coder --problems problems.jsonl
 ```
 
-最後に `pass@1` が表示されます。候補モデルごとに実行して比べてください。
+最後に `pass@1` が表示されます。学習の前後で比べてください。
 
-## 2. 継続事前学習（CPT）
+## 2. 学習データの作成
+
+```bash
+# The Stack（1 ファイル単位）
+python -m dataloaders.skeleton --verify --out data/skeleton/skeleton.jsonl
+python -m dataloaders.skeleton --out data/skeleton/skeleton.jsonl --to_sft data/skeleton
+```
+
+crates.io（クレート単位）の手順は `dataloaders/crates.py` の冒頭にあります。
+**評価用リポジトリ（`evalrepos.json`）のコードは学習データに入れないでください。**
+
+## 3. 学習
 
 学習は `train.py`（PyTorch Lightning の LightningCLI）で行います。設定は `configs/*.yaml` にまとめてあり、
-コマンドラインの `--<セクション>.<項目>` で上書きできます。
+コマンドラインの `--<セクション>.<項目>` で上書きできます。4B の学習は 6GB をほぼ使い切るので、上限（既定 5GB）を外します。
 
 ```bash
-# まず動作確認（20 ステップ、データも 2000 件だけ）
-python train.py fit -c configs/cpt_qwen35_0.8b.yaml --trainer.max_steps 20 --data.max_examples 2000
+export RUST_CODER_MAX_VRAM_GB=
+
+# まず動作確認（20 ステップ）
+python train.py fit -c configs/coder_qwen35_4b.yaml --trainer.max_steps 20
 
 # 本番
-python train.py fit -c configs/cpt_qwen35_0.8b.yaml
+python train.py fit -c configs/coder_qwen35_4b.yaml
 
-# データの取得とトークン化だけ先に済ませる（結果はキャッシュされる）
-python train.py cache -c configs/cpt_qwen35_0.8b.yaml
+# 中断から再開
+python train.py fit -c configs/coder_qwen35_4b.yaml --ckpt_path last
 
-# 中断から再開（Ctrl+C で interrupted.ckpt が保存される）
-python train.py fit -c configs/cpt_qwen35_0.8b.yaml --ckpt_path ckpt/cpt_qwen35_0.8b/<...>/checkpoints/last.ckpt
+# LoRA を統合して Hugging Face 形式で保存（評価と推論で使う）
+python train.py export --ckpt ckpt/coder_qwen35_4b/checkpoints/last.ckpt --out outputs/export/coder
 ```
 
-- `data/rust_corpus.jsonl` は 1 行 1 ファイルで、`content` にソースコードを入れます。
-  Hugging Face のデータセット名（例: `ammarnasr/the-stack-rust-clean`）を `--data.train_files` に渡すこともできます。
-- **評価用リポジトリ（`evalrepos.json`）のコードは学習データに入れないでください。**
-- チェックポイントには LoRA の重みだけを保存します（数百 MB）。進捗は `ckpt/<名前>/progress.jsonl` に書かれ、ダッシュボードに表示されます。
-- 学習が終わったら LoRA を統合して Hugging Face 形式で保存します。評価と次の段階で使います。
-
-```bash
-python train.py export \
-    --ckpt ckpt/cpt_qwen35_0.8b/<...>/checkpoints/last.ckpt --out outputs/export/cpt
-python eval/eval_multiple.py run --model outputs/export/cpt --dataset humaneval \
-    --out runs/cpt/humaneval.completions.jsonl
-```
-
-## 3. SFT
-
-```bash
-python train.py fit -c configs/sft_qwen35_0.8b.yaml          # model_name: outputs/export/cpt
-python train.py export --ckpt <last.ckpt> --out outputs/export/sft
-```
+- チェックポイントには LoRA の重みだけを保存します。進捗は `ckpt/<名前>/progress.jsonl` に書かれ、ダッシュボードに表示されます。
+- 自作のモデルコード（`models/qwen35/`）で学習するには `--model.implementation custom` を付けます。
 
 ## 4. 棄却サンプリング（合格解を集める）
 
 ```bash
-python eval/rust_verifier.py sample --model outputs/export/sft \
+python eval/rust_verifier.py sample --model outputs/export/coder \
     --problems problems_train.jsonl -k 8 --out accepted.jsonl
 ```
 
@@ -135,7 +131,7 @@ from trl import GRPOConfig, GRPOTrainer
 from rust_verifier import trl_reward
 
 trainer = GRPOTrainer(
-    model="outputs/export/sft",
+    model="outputs/export/coder",
     reward_funcs=trl_reward,
     args=GRPOConfig(output_dir="ckpt/grpo", learning_rate=5e-6,
                     num_generations=4, bf16=True),
@@ -149,7 +145,6 @@ trainer.train()
 
 | 症状 | 対処 |
 |---|---|
-| VRAM不足（OOM）・学習が極端に遅い | `--data.seq_len 2048` や `--model.lora_r 32` に下げる（Windows では VRAM があふれると OOM にならず遅くなる） |
-| Qwen3.5 が読み込めない | モデルカードの手順に従い、テキスト部分だけを読み込む |
+| VRAM不足（OOM）・学習が極端に遅い | `--data.seq_len 2048` や `--model.lora_r 8` に下げる（Windows では VRAM があふれると OOM にならず遅くなる） |
 | 検証が遅い | `RV_WORKERS` で並列コンテナ数を増やす（CPU コア数 ÷ `RV_CPUS` 程度まで） |
 | `サンドボックス起動失敗` | `docker compose build sandbox` でイメージを作る。Docker Desktop が起動しているか確認 |

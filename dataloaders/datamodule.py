@@ -144,7 +144,7 @@ class RustCodeDataModule(pl.LightningDataModule):
         num_proc: int = 4,
         seed: int = 42,
         cache_dir: str = "data/.cache/datasets",
-        tokenizer_name: str = "Qwen/Qwen3.5-0.8B-Base",
+        tokenizer_name: str = "Qwen/Qwen3.5-4B",
     ) -> None:
         super().__init__()
         if mode not in ("cpt", "sft"):

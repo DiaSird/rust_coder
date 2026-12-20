@@ -1,6 +1,6 @@
 import pytest
 
-from dataloaders.crates import build_crate, join_files
+from dataloaders.crates import build_crate, full_crate, join_files
 from eval.agent_eval import clean, score_one, signatures
 from tests.test_crates import LIB, TOML, _crate
 
@@ -21,10 +21,9 @@ def test_clean_and_signatures():
 @pytest.mark.docker
 def test_score_gold_answers(tmp_path):
     crate = _example(tmp_path)
-    design = {"design": join_files(crate["skeleton"])}
-    row = score_one("designer", crate, design)
-    assert row["ok"] and row["sig_match"] == 1.0
-    impl = {"implementation": join_files(crate["solution"])}
-    assert score_one("implementer", crate, impl)["ok"]
-    assert score_one("pipeline", crate, design | impl)["ok"]
-    assert not score_one("implementer", crate, {"implementation": ""})["ok"]  # todo!() left
+    row = score_one(crate, {"crate": join_files(full_crate(crate))})
+    assert row["ok"] and row["compiles"] and row["sig_match"] == 1.0
+
+    unfinished = score_one(crate, {"crate": join_files(crate["skeleton"])})
+    assert unfinished["compiles"] and unfinished["todo_left"] and not unfinished["ok"]
+    assert not score_one(crate, {"crate": ""})["ok"]

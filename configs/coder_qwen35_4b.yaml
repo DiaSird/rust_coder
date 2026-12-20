@@ -1,9 +1,11 @@
-# Designer role: QLoRA SFT of Qwen3.5-4B (instruct) on spec -> skeleton pairs.
+# QLoRA SFT of Qwen3.5-4B (instruct): requirements -> complete, tested Rust code.
+# One model does both the design and the implementation.
 # Data:
 #   python -m dataloaders.skeleton --verify --out data/skeleton/skeleton.jsonl
 #   python -m dataloaders.skeleton --out data/skeleton/skeleton.jsonl --to_sft data/skeleton
+#   python -m dataloaders.crates to_sft      (earlier steps: see dataloaders/crates.py)
 # Train (needs the whole 6 GB GPU; unset the 5 GB cap):
-#   RUST_CODER_MAX_VRAM_GB= python train.py fit -c configs/designer_qwen35_4b.yaml
+#   RUST_CODER_MAX_VRAM_GB= python train.py fit -c configs/coder_qwen35_4b.yaml
 seed_everything: 42
 
 trainer:
@@ -11,28 +13,28 @@ trainer:
   devices: 1
   # bf16-true would cast the 4-bit base and fail; mixed keeps NF4 weights as is.
   precision: bf16-mixed
-  max_epochs: 1
+  max_epochs: 2
   accumulate_grad_batches: 16
   gradient_clip_val: 1.0
   log_every_n_steps: 1
   val_check_interval: 0.25
   limit_val_batches: 100
-  default_root_dir: ckpt/designer_qwen35_4b
+  default_root_dir: ckpt/coder_qwen35_4b
   callbacks:
     - class_path: utils.callbacks.ProgressLog
       init_args:
         mode: sft
     - class_path: pytorch_lightning.callbacks.ModelCheckpoint
       init_args:
-        dirpath: ckpt/designer_qwen35_4b/checkpoints
+        dirpath: ckpt/coder_qwen35_4b/checkpoints
         monitor: val/loss
         save_top_k: 2
         filename: "{step:06d}-{val/loss:.3f}"
         auto_insert_metric_name: false
     - class_path: pytorch_lightning.callbacks.ModelCheckpoint
       init_args:
-        dirpath: ckpt/designer_qwen35_4b/checkpoints
-        every_n_train_steps: 10  # the whole epoch is only ~130 steps
+        dirpath: ckpt/coder_qwen35_4b/checkpoints
+        every_n_train_steps: 10 # an epoch has only about 100 steps
         save_top_k: 1
         save_last: true
         filename: "step{step:06d}"
@@ -50,10 +52,10 @@ model:
 
 data:
   mode: sft
-  # Single-file (The Stack) and whole-crate (crates.io) designs; both human-written.
+  # Single-file (The Stack) and whole-crate (crates.io) code; both human-written.
   train_files:
-    - data/skeleton/designer.jsonl
-    - data/crates/designer.jsonl
+    - data/skeleton/coder.jsonl
+    - data/crates/coder.jsonl
   val_fraction: 0.02
   prompt_field: instruction
   response_field: response

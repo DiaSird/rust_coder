@@ -1,4 +1,4 @@
-"""Build designer / implementer training examples from human-written Rust files.
+"""Build training examples (requirements -> complete code) from human-written Rust files.
 
 Source: The Stack (pre-2023 GitHub, human-written). The rows are single files,
 so we keep files that stand alone:
@@ -9,15 +9,15 @@ so we keep files that stand alone:
 
 For each file we emit:
 
-- ``spec``: what the designer sees. The module docs (``//!``) plus every
+- ``spec``: the requirements, which the model sees. The module docs (``//!``) plus every
   documented item's doc comment with its kind and name, without signatures.
-- ``skeleton``: what the designer must produce. The original file with every
-  non-test function body replaced by ``todo!()``; types, signatures, docs and
-  tests are kept.
-- ``solution``: the original file. The implementer turns the skeleton into it.
+- ``solution``: the original file, which the model must produce.
+- ``skeleton``: the original file with every non-test function body replaced by
+  ``todo!()``. Only used to check that the file can be taken apart and compiled.
 
 Usage:
-    python -m dataloaders.skeleton --out data/skeleton/skeleton.jsonl [--limit N]
+    python -m dataloaders.skeleton --verify --out data/skeleton/skeleton.jsonl [--limit N]
+    python -m dataloaders.skeleton --out data/skeleton/skeleton.jsonl --to_sft data/skeleton
 """
 
 from __future__ import annotations
@@ -260,51 +260,34 @@ def iter_examples(pattern: str, limit: int | None) -> Iterator[Example]:
                     return
 
 
-DESIGNER_PROMPT = (
-    "Design a single-file Rust module for the requirements below. Write all types, "
-    "signatures, doc comments and unit tests; leave every non-test function body as "
-    "`todo!()`. Use only the standard library.\n\nRequirements:\n{spec}"
-)
-IMPLEMENTER_PROMPT = (
-    "Implement every `todo!()` in this Rust module so that all tests pass. Keep the "
-    "signatures, docs and tests unchanged. Return the whole file.\n\n```rust\n{skeleton}```"
+CODER_PROMPT = (
+    "Write a single-file Rust module for the requirements below, with doc comments and unit "
+    "tests. Implement every function completely; do not leave placeholders such as `todo!()`. "
+    "Use only the standard library.\n\nRequirements:\n{spec}"
 )
 
 
-def to_sft(src: Path, out_dir: Path) -> tuple[int, int]:
-    """Split verified examples into designer.jsonl and implementer.jsonl (instruction/response)."""
+def to_sft(src: Path, out_dir: Path) -> int:
+    """Write verified examples as spec -> complete module pairs (instruction/response)."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    n = 0
+    count = 0
     with (
-        src.open(encoding="utf-8") as f,
-        (out_dir / "designer.jsonl").open("w", encoding="utf-8", newline="\n") as d,
-        (out_dir / "implementer.jsonl").open("w", encoding="utf-8", newline="\n") as m,
+        src.open(encoding="utf-8") as examples,
+        (out_dir / "coder.jsonl").open("w", encoding="utf-8", newline="\n") as out,
     ):
-        for line in f:
+        for line in examples:
             ex = json.loads(line)
-            d.write(
-                json.dumps(
-                    {
-                        "instruction": DESIGNER_PROMPT.format(spec=ex["spec"]),
-                        "response": f"```rust\n{ex['skeleton']}```",
-                    },
-                    ensure_ascii=False,
-                )
-                + "\n"
-            )
-            m.write(
-                json.dumps(
-                    {
-                        "instruction": IMPLEMENTER_PROMPT.format(skeleton=ex["skeleton"]),
-                        "response": f"```rust\n{ex['solution']}```",
-                    },
-                    ensure_ascii=False,
-                )
-                + "\n"
-            )
-            n += 1
+            if "todo!(" in ex["solution"] or "unimplemented!(" in ex["solution"]:
+                continue
 
-    return n, n
+            pair = {
+                "instruction": CODER_PROMPT.format(spec=ex["spec"]),
+                "response": f"```rust\n{ex['solution']}```",
+            }
+            out.write(json.dumps(pair, ensure_ascii=False) + "\n")
+            count += 1
+
+    return count
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -317,8 +300,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.to_sft is not None:
-        n, _ = to_sft(args.out, args.to_sft)
-        print(f"{n} designer / implementer pairs -> {args.to_sft}")
+        n = to_sft(args.out, args.to_sft)
+        print(f"{n} training pairs -> {args.to_sft / 'coder.jsonl'}")
         return 0
 
     args.out.parent.mkdir(parents=True, exist_ok=True)

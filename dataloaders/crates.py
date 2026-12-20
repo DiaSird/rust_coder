@@ -1,4 +1,4 @@
-"""Whole-crate designer / implementer examples from crates.io (human-written, pre-2023).
+"""Whole-crate examples (requirements -> complete code) from crates.io (human-written, pre-2023).
 
 Single files from The Stack give too few self-contained examples, so this module
 works on whole published crates instead. Stages:
@@ -11,9 +11,11 @@ works on whole published crates instead. Stages:
    CDN, not the rate-limited API). Files are untrusted: they are only parsed here,
    and only built or run inside the network-isolated sandbox.
 3. ``build``: unpack each crate in memory and emit spec / skeleton / solution, where
-   the skeleton is every ``.rs`` file with non-test function bodies as ``todo!()``.
+   the skeleton is every ``.rs`` file with non-test function bodies as ``todo!()``. It is
+   only used to compare signatures in the evaluation, never as training output.
 4. ``verify`` (with ``build --verify``): in the sandbox, ``cargo check --tests`` on
    the skeleton and ``cargo test`` on the original.
+5. ``to_sft``: write the training pairs spec -> complete crate, and the held-out crates.
 
 Multi-file text uses one format everywhere (also what the agent must emit)::
 
@@ -38,6 +40,7 @@ import re
 import sys
 import tarfile
 import time
+import tomllib
 import urllib.request
 from collections import Counter
 from collections.abc import Iterator
@@ -360,17 +363,69 @@ def build_all(
 
 # --------------------------------------------------------------------------- SFT
 
-DESIGNER_PROMPT = (
-    "Design a Rust library crate for the requirements below. Write Cargo.toml and every "
-    "source file with all types, signatures, doc comments and tests; leave every non-test "
-    "function body as `todo!()`. Use only the standard library (no dependencies). Output "
-    "each file as a `=== path ===` line followed by its contents.\n\nRequirements:\n{spec}"
+CODER_PROMPT = (
+    "Write a Rust library crate for the requirements below: Cargo.toml and every source "
+    "file, with doc comments and tests. Implement every function completely; do not leave "
+    "placeholders such as `todo!()`. Use only the standard library (no dependencies). "
+    "Output each file as a `=== path ===` line followed by its contents.\n\n"
+    "Requirements:\n{spec}"
 )
-IMPLEMENTER_PROMPT = (
-    "Implement every `todo!()` in this Rust crate so that all tests pass. Keep the "
-    "signatures, docs and tests unchanged. Output each file you change as a "
-    "`=== path ===` line followed by its full contents.\n\n{skeleton}"
-)
+MIN_FUNCTIONS = 3  # smaller crates are mostly "hello world" uploads
+PLACEHOLDER = re.compile(r"\b(?:todo|unimplemented)!\s*[(\[{]")
+# Cargo.toml entries that say nothing about the code (and may hold names and mail addresses)
+METADATA = {
+    *("authors", "categories", "documentation", "exclude", "homepage", "include", "keywords"),
+    *("license", "license-file", "metadata", "readme", "repository"),
+}
+
+
+def clean_manifest(text: str) -> str:
+    """Cargo.toml without the generated header comment and the publishing metadata."""
+    kept: list[str] = []
+    entry: list[str] = []
+    section = ""
+
+    def finish() -> None:
+        """Keep or drop the entry collected so far (it may span several lines)."""
+        key = entry[0].split("=")[0].strip() if entry else ""
+        if entry and not (section == "package" and key in METADATA):
+            kept.extend(entry)
+
+        entry.clear()
+
+    for line in text.splitlines():
+        if entry:  # inside a list or string that spans several lines
+            entry.append(line)
+        elif not line.strip() or line.lstrip().startswith("#"):
+            continue
+        elif line.startswith("["):
+            section = line.strip("[] \t")
+            if not _is_metadata_section(section):
+                kept.extend(["", line] if kept else [line])
+
+            continue
+        elif _is_metadata_section(section):
+            continue
+        else:
+            entry.append(line)
+
+        if _is_complete("\n".join(entry)):
+            finish()
+
+    return "\n".join(kept) + "\n"
+
+
+def _is_metadata_section(section: str) -> bool:
+    return section == "badges" or section.startswith("package.metadata")
+
+
+def _is_complete(entry: str) -> bool:
+    try:
+        tomllib.loads(entry)
+    except tomllib.TOMLDecodeError:
+        return False
+
+    return True
 
 
 def is_held_out(name: str, every: int = 20) -> bool:
@@ -389,12 +444,9 @@ def _hashes(ex: dict) -> list[str]:
 def to_sft(
     src: Path, out_dir: Path, stack: Path | None = Path("data/skeleton/skeleton.jsonl")
 ) -> tuple[int, int]:
-    """Write designer/implementer SFT pairs; held-out crates go to ``eval.jsonl`` instead."""
+    """Write spec -> complete crate pairs; held-out crates go to ``eval.jsonl`` instead."""
     out_dir.mkdir(parents=True, exist_ok=True)
     n_train = n_eval = 0
-
-    def line(instruction: str, response: str) -> str:
-        return json.dumps({"instruction": instruction, "response": response}, ensure_ascii=False)
 
     rows = [json.loads(x) for x in src.open(encoding="utf-8")]
     # Keep the eval set clean: no eval file may also appear in any training data.
@@ -403,30 +455,46 @@ def to_sft(
         seen.update(_fingerprint(json.loads(x)["solution"]) for x in stack.open(encoding="utf-8"))
 
     eval_hashes = {h for ex in rows if is_held_out(ex["name"]) for h in _hashes(ex)}
+    used: set[str] = set()
     with (
-        (out_dir / "designer.jsonl").open("w", encoding="utf-8", newline="\n") as d,
-        (out_dir / "implementer.jsonl").open("w", encoding="utf-8", newline="\n") as m,
-        (out_dir / "eval.jsonl").open("w", encoding="utf-8", newline="\n") as e,
+        (out_dir / "coder.jsonl").open("w", encoding="utf-8", newline="\n") as train,
+        (out_dir / "eval.jsonl").open("w", encoding="utf-8", newline="\n") as held_out,
     ):
         for ex in rows:
+            hashes = _hashes(ex)
             if is_held_out(ex["name"]):
-                if not any(h in seen for h in _hashes(ex)):
-                    e.write(json.dumps(ex, ensure_ascii=False) + "\n")
+                if not any(h in seen for h in hashes):
+                    held_out.write(json.dumps(ex, ensure_ascii=False) + "\n")
                     n_eval += 1
 
                 continue
 
-            if any(h in eval_hashes for h in _hashes(ex)):
+            if any(h in eval_hashes or h in used for h in hashes):
                 continue
 
-            skel = join_files(ex["skeleton"])
-            d.write(line(DESIGNER_PROMPT.format(spec=ex["spec"]), skel) + "\n")
-            m.write(
-                line(IMPLEMENTER_PROMPT.format(skeleton=skel), join_files(ex["solution"])) + "\n"
-            )
+            files = full_crate(ex)
+            if ex["n_functions"] < MIN_FUNCTIONS or has_placeholder(files):
+                continue
+
+            used.update(hashes)
+            pair = {
+                "instruction": CODER_PROMPT.format(spec=ex["spec"]),
+                "response": join_files(files),
+            }
+            train.write(json.dumps(pair, ensure_ascii=False) + "\n")
             n_train += 1
 
     return n_train, n_eval
+
+
+def full_crate(ex: dict) -> dict[str, str]:
+    """All files of the original crate, with a tidy Cargo.toml."""
+    files: dict[str, str] = ex["skeleton"] | ex["solution"]
+    return files | {"Cargo.toml": clean_manifest(files["Cargo.toml"])}
+
+
+def has_placeholder(files: dict[str, str]) -> bool:
+    return any(PLACEHOLDER.search(text) for name, text in files.items() if name.endswith(".rs"))
 
 
 def main(argv: list[str] | None = None) -> int:

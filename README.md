@@ -1,52 +1,129 @@
 # rust_coder
 
-RTX 3060（6GB）で作る、Rust専用の小型コーディングAIプロジェクトです。
+Fine-tuning Qwen3.5-4B into a Rust specialist that trains and runs on a single 6 GB GPU
+(RTX 3060 Laptop).
 
-## フォルダ構成
+The goal is code quality close to a frontier model on Rust tasks whose result can be checked
+with tests. A small model rarely gets there in one shot, so the agent works in three steps:
 
-```
-rust_coder/
-├── train.py               学習のエントリポイント（LightningCLI: fit / cache / export）
-├── configs/               学習設定（CPT / SFT の YAML）
-├── models/                LightningModule（LoRA で小型 LLM を学習）
-├── dataloaders/           LightningDataModule（CPT: パッキング + FIM / SFT: 指示形式）
-├── utils/                 コールバック（中断保存、GPU メモリ警告、進捗ログ）
-├── eval/                  評価・検証まわり
-│   ├── sandbox.py         隔離実行バックエンド（Docker / ローカル）
-│   ├── rust_verifier.py   検証・評価・棄却サンプリング・GRPO 報酬
-│   ├── eval_multiple.py   MultiPL-E（HumanEval / MBPP の Rust 版）評価
-│   ├── repo_eval.py       実リポジトリ（evalrepos.json）を使った評価
-│   ├── dashboard.py       学習・評価の進捗ダッシュボード（Web）
-│   └── train_lora.py      旧 LoRA 学習スクリプト（train.py に置き換え）
-├── tests/                 テスト
-├── docker/                train.Dockerfile（GPU 学習）/ sandbox.Dockerfile（検証）
-├── compose.yaml           Docker 環境
-├── requirements.txt       学習用 Python パッケージ
-├── evalrepos.example.json 評価用リポジトリ設定の雛形（実物の evalrepos.json は git 管理外）
-├── .env.example           秘匿情報（HF_TOKEN）の雛形（実物の .env は git 管理外）
-└── docs/                  design.md（設計書）/ usage.md（使い方）
-```
+1. The model turns the requirements directly into a complete crate: design, code and tests. It
+   writes several candidates.
+2. The compiler, clippy and the tests check each candidate. The model gets the errors and fixes
+   them.
+3. The best candidate that passes is kept.
 
-秘匿情報（`.env`、トークン、鍵）と生成物（`ckpt/`、`outputs/`、`data/`、`runs/`）は `.gitignore` で git 管理から外しています。
+One 4B model does all of this. The training and the checks exist; the loop that connects them
+(steps 2 and 3) is still to be written.
 
-## 進め方の概要
+The project is in progress. [docs/design.md](docs/design.md) (Japanese) has the plan and the
+measured results so far.
 
-1. `docs/design.md` を読む
-2. 環境を用意する（`docs/usage.md` の「準備」）
-3. 土台モデルを `eval/eval_multiple.py` と `eval/rust_verifier.py eval` で比較する
-4. `train.py` で継続事前学習（`configs/cpt_*.yaml`）→ SFT（`configs/sft_*.yaml`）
-5. `eval/rust_verifier.py sample` で合格解を集めて再学習、最後に GRPO
+## Setup
 
-## 進捗の確認
+You need Docker with GPU support. The images contain everything else.
 
 ```bash
-python eval/dashboard.py      # → http://127.0.0.1:8765 をブラウザで開く
+docker compose build sandbox   # isolated Rust environment for generated code
+docker compose build train     # PyTorch, transformers, PEFT, bitsandbytes
+cp .env.example .env           # only needed for gated Hugging Face models
+docker compose run --rm train bash
 ```
 
-学習（step・loss・残り時間・VRAM）、評価（pass@1・合否内訳・不合格の詳細）、GPU と Docker の状態を 10 秒ごとに更新して表示します。
-ホストの Python（標準ライブラリのみ）で動くので、学習コンテナの外で起動したままにできます。
+## Training
 
-## 注意
+```bash
+python train.py fit -c configs/coder_qwen35_4b.yaml
 
-- 本番の学習前に `--trainer.max_steps 20` で動作と VRAM 使用量を確認してください。
-- 生成コードの検証は `eval/sandbox.py` がネットワーク遮断した Docker コンテナ内で行います（`RV_BACKEND=local` は隔離なし）。
+# Resume after an interruption
+python train.py fit -c configs/coder_qwen35_4b.yaml --ckpt_path last
+
+# Merge the LoRA weights into a normal Hugging Face folder
+python train.py export --ckpt <checkpoint.ckpt> --out outputs/export/coder
+```
+
+Training uses QLoRA (4-bit base, LoRA r=16) and needs nearly all of the 6 GB. Set
+`RUST_CODER_MAX_VRAM_GB=` (empty) to lift the default 5 GB cap. Before a long run, try
+`--trainer.max_steps 20` first.
+
+The training data is built by `dataloaders/skeleton.py` (The Stack) and `dataloaders/crates.py`
+(crates.io). It is not part of this repository.
+
+### Changing the model architecture
+
+`models/qwen35/` is Qwen3.5 written out in plain PyTorch. It loads the published weights, so
+you can add or change parts and keep the pretrained knowledge:
+
+```yaml
+model:
+  implementation: custom        # default: transformers
+  new_modules: [".my_adapter."] # name parts of modules you added; trained with the LoRA
+```
+
+Start with the docstring in [models/qwen35/loading.py](models/qwen35/loading.py). Both
+implementations use the same weight names, so LoRA checkpoints work with either one. The tests
+compare their outputs, losses and gradients on a small random model.
+
+## Chat
+
+```powershell
+powershell -ExecutionPolicy Bypass -File serve/start_chat.ps1
+powershell -ExecutionPolicy Bypass -File serve/start_chat.ps1 -Implementation custom
+```
+
+Open http://127.0.0.1:8766, or use the OpenAI-compatible API at `http://127.0.0.1:8766/v1`. The
+server loads the newest checkpoint and reads it again whenever training saves one. The 4B model
+does not fit on the GPU next to a 4B training run.
+
+## Dashboard
+
+```bash
+python eval/dashboard.py   # http://127.0.0.1:8765
+```
+
+Shows training progress, evaluation results and GPU use. It only needs the Python standard
+library, so it can run outside the container.
+
+## Page language
+
+Both pages have a language menu (English and Japanese). The texts are in `locales/en.json` and
+`locales/ja.json`. To add a language, copy one of these files, for example to `locales/fr.json`,
+and translate the values. No code changes are needed.
+
+## Evaluation
+
+```bash
+python eval/eval_multiple.py run --model Qwen/Qwen3.5-4B --load_in_4bit \
+    --dataset humaneval --out runs/base/humaneval.completions.jsonl
+python eval/agent_eval.py --help   # complete crates from requirements, on unseen crates
+python eval/speed.py               # latency and tokens per second of a running server
+```
+
+Generated code is compiled and run only in a Docker container without network access
+(`eval/sandbox.py`).
+
+## Layout
+
+```
+train.py       training entry point (LightningCLI: fit / cache / export)
+configs/       one YAML file per training run
+models/        training module, and our own Qwen3.5 in models/qwen35/
+dataloaders/   building the data sets and feeding them to training
+eval/          benchmarks, sandbox, quality score, dashboard
+serve/         chat server and page
+locales/       texts of the web pages
+utils/         callbacks, VRAM cap, downloads
+tests/         pytest
+docker/        images for training and for the sandbox
+docs/          design and detailed usage (Japanese)
+```
+
+## Tests
+
+```bash
+pytest tests
+```
+
+## Files kept out of git
+
+Secrets (`.env`), machine-specific settings (`evalrepos.json`), data, checkpoints and results are
+git-ignored. Use `.env.example` and `evalrepos.example.json` as templates.

@@ -137,14 +137,19 @@ def test_fit_and_export_end_to_end(tmp_path, mode, capsys):
     root = tmp_path / "run"
     # The real configs pin checkpoint dirpaths under ckpt/; point them at tmp_path.
     config = tmp_path / f"{mode}.yaml"
-    text = open(f"configs/{mode}_qwen35_0.8b.yaml", encoding="utf-8").read()
-    config.write_text(text.replace(f"ckpt/{mode}_qwen35_0.8b", root.as_posix()), encoding="utf-8")
+    text = open("configs/coder_qwen35_4b.yaml", encoding="utf-8").read()
+    text = text.replace("ckpt/coder_qwen35_4b", root.as_posix())
+    config.write_text(text.replace("mode: sft", f"mode: {mode}"), encoding="utf-8")
     args = [
         "fit",
         "-c",
         str(config),
         "--model.model_name",
         model_dir,
+        "--model.load_in_4bit",
+        "false",
+        "--trainer.precision",
+        "bf16-true",
         "--model.optimizer",
         "adamw",
         "--model.lora_r",

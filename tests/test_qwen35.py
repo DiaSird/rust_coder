@@ -182,3 +182,80 @@ def test_added_module_keeps_pretrained_behaviour(pair, tmp_path_factory, monkeyp
     adapter = model.get_submodule("model.layers.0.adapter")
     assert isinstance(adapter, Adapter)
     assert adapter.down.weight.abs().sum() > 0
+
+
+@pytest.mark.parametrize("checkpointing", [False, True])
+def test_training_module_matches_transformers(pair, tmp_path, checkpointing):
+    """The same LoRA checkpoint gives the same loss and gradients in both implementations."""
+    from models.lightning_module import RustCoderModule
+
+    pair[0].save_pretrained(tmp_path)
+    modules = {}
+    for name in ("transformers", "custom"):
+        module = RustCoderModule(
+            model_name=str(tmp_path),
+            implementation=name,
+            lora_r=4,
+            lora_alpha=8,
+            gradient_checkpointing=checkpointing,
+        )
+        module.configure_model()
+        modules[name] = module.float()
+
+    lora = {
+        name: torch.randn_like(value) * 0.05
+        for name, value in modules["custom"].state_dict().items()
+        if "lora_" in name
+    }
+    ids = torch.randint(0, 97, (2, 24))
+    mask = torch.ones_like(ids)
+    losses, gradients = {}, {}
+    for name, module in modules.items():
+        trained = {n for n, p in module.named_parameters() if p.requires_grad}
+        assert trained == set(lora), name
+        module.load_state_dict(lora, strict=False)
+
+        loss = module(ids, mask, ids)
+        loss.backward()
+        losses[name] = loss.detach()
+        gradients[name] = {n: p.grad for n, p in module.named_parameters() if n in lora}
+
+    torch.testing.assert_close(losses["custom"], losses["transformers"], atol=1e-4, rtol=1e-4)
+    torch.testing.assert_close(gradients["custom"], gradients["transformers"], atol=1e-4, rtol=1e-2)
+
+
+def test_training_module_trains_new_modules(pair, tmp_path, monkeypatch):
+    from models.lightning_module import RustCoderModule
+
+    build, run = DecoderLayer.__init__, DecoderLayer.forward
+
+    def init(self, config, layer_type):
+        build(self, config, layer_type)
+        self.adapter = Adapter()
+
+    pair[0].save_pretrained(tmp_path)
+    monkeypatch.setattr(DecoderLayer, "__init__", init)
+    monkeypatch.setattr(
+        DecoderLayer, "forward", lambda self, x, *args: run(self, x, *args) + self.adapter(x)
+    )
+    module = RustCoderModule(
+        model_name=str(tmp_path), implementation="custom", new_modules=[".adapter."], lora_r=4
+    )
+    module.configure_model()
+    trained = {n for n, p in module.named_parameters() if p.requires_grad}
+    added = {n for n in trained if ".adapter." in n}
+    assert len(added) == 2 * len(TEXT["layer_types"])
+    assert all("lora_" in n for n in trained - added)
+    assert not any("lora_" in n for n in added)
+
+
+def test_repetition_penalty_matches_transformers():
+    from transformers import RepetitionPenaltyLogitsProcessor
+
+    from models.qwen35.model import penalize_repetition
+
+    tokens = [3, 7, 3, 49, 0, 12]
+    logits = torch.randn(50)
+    processor = RepetitionPenaltyLogitsProcessor(1.3)
+    expected = processor(torch.LongTensor([tokens]), torch.FloatTensor([logits.tolist()]))[0]
+    torch.testing.assert_close(penalize_repetition(logits, torch.tensor(tokens), 1.3), expected)

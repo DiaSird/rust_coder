@@ -4,7 +4,7 @@ MultiPL-E（HumanEval / MBPP の Rust 版）による評価
 生成と採点を分けている（生成=GPU・ネットワーク有り、採点=ネットワーク遮断サンドボックス）。
 
   # 1) 生成（GPU。torch / transformers / datasets が必要）
-  python eval/eval_multiple.py generate --model Qwen/Qwen3.5-0.8B-Base --dataset humaneval \
+  python eval/eval_multiple.py generate --model Qwen/Qwen3.5-4B --load_in_4bit --dataset humaneval \
       --n 1 --temperature 0 --out runs/qwen35/humaneval.completions.jsonl
 
   # 2) 採点（標準ライブラリ + Docker だけで動く）

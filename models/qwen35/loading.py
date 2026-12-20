@@ -46,6 +46,7 @@ def load_pretrained(
 
     if load_in_4bit:
         _use_4bit_layers(model, dtype, new_modules)
+        model.is_loaded_in_4bit = True
 
     expected = set()
     for name, _ in model.named_parameters():

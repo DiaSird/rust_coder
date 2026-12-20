@@ -1,20 +1,13 @@
-"""Evaluate the designer / implementer roles on held-out crates (data/crates/eval.jsonl).
+"""Evaluate the model on held-out crates (data/crates/eval.jsonl): requirements -> full crate.
 
-Roles:
-- designer: spec -> skeleton crate. Scored on ``cargo check --tests`` passing, having
-  tests, and signature match with the original crate (Jaccard over non-test fn signatures).
-- implementer: the original skeleton -> filled crate. Scored on ``cargo test`` passing
-  with no ``todo!()`` left.
-- pipeline: designer output fed to the implementer (the agent's from-scratch path).
-  Scored like the implementer, on the designer's own tests.
+An answer passes when it has tests, no ``todo!()`` is left and ``cargo test`` succeeds. These
+are the model's own tests, so the summary also shows how well the function signatures match
+those of the original crate (Jaccard).
 
 Generation (GPU) and scoring (sandbox) are separate steps:
-    python eval/agent_eval.py generate --role designer --model Qwen/Qwen3.5-4B --load_in_4bit
-    python eval/agent_eval.py generate --role implementer --model outputs/export/sft
-    python eval/agent_eval.py generate --role pipeline --model Qwen/Qwen3.5-4B \
-        --implementer_model outputs/export/sft --load_in_4bit
-    python eval/agent_eval.py score --role designer --model Qwen/Qwen3.5-4B
-Results: runs/agent_eval/<role>.<model>.{completions,results}.jsonl
+    python eval/agent_eval.py generate --model Qwen/Qwen3.5-4B --load_in_4bit
+    python eval/agent_eval.py score --model Qwen/Qwen3.5-4B
+Results: runs/agent_eval/coder.<model>.{completions,results}.jsonl
 """
 
 from __future__ import annotations
@@ -31,9 +24,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "eval"))
 
 from dataloaders.crates import (  # noqa: E402
-    DESIGNER_PROMPT,
-    IMPLEMENTER_PROMPT,
-    join_files,
+    CODER_PROMPT,
+    has_placeholder,
     split_files,
 )
 from hf_types import as_generating  # noqa: E402
@@ -47,8 +39,8 @@ def _slug(model: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", model.strip("/"))
 
 
-def paths(role: str, model: str) -> tuple[Path, Path]:
-    base = f"{role}.{_slug(model)}"  # not Path.with_suffix: "Qwen3.5-4B" contains a dot
+def paths(model: str) -> tuple[Path, Path]:
+    base = f"coder.{_slug(model)}"  # not Path.with_suffix: "Qwen3.5-4B" contains a dot
     return OUT / f"{base}.completions.jsonl", OUT / f"{base}.results.jsonl"
 
 
@@ -145,10 +137,6 @@ class Generator:
 
         return clean(self.tok.decode(out[0][ids.shape[1] :], skip_special_tokens=True))
 
-    def close(self) -> None:
-        del self.model
-        self.torch.cuda.empty_cache()
-
 
 def _crates(limit: int | None) -> list[dict]:
     """Held-out crates, minus those with a file in the CPT corpus (eval_in_cpt.json)."""
@@ -169,7 +157,7 @@ def _done(path: Path) -> set[str]:
 
 
 def generate(args: argparse.Namespace) -> None:
-    comp_path, _ = paths(args.role, args.model)
+    comp_path, _ = paths(args.model)
     comp_path.parent.mkdir(parents=True, exist_ok=True)
     done = _done(comp_path)
     todo = [c for c in _crates(args.limit) if c["name"] not in done]
@@ -179,30 +167,10 @@ def generate(args: argparse.Namespace) -> None:
         return
 
     gen = Generator(args.model, args.load_in_4bit, args.max_new_tokens)
-    designs: dict[str, str] = {}
     for c in todo:
-        if args.role == "implementer":
-            out = {
-                "implementation": gen(IMPLEMENTER_PROMPT.format(skeleton=join_files(c["skeleton"])))
-            }
-        else:
-            out = {"design": gen(DESIGNER_PROMPT.format(spec=c["spec"]))}
-
-        if args.role == "pipeline":
-            designs[c["name"]] = out["design"]
-        else:
-            _append(comp_path, {"name": c["name"], **out})
-
-        print(f"[{args.role}] {c['name']}", flush=True)
-
-    if args.role == "pipeline":  # second model: implement every design
-        gen.close()
-        impl = Generator(
-            args.implementer_model or args.model, args.load_in_4bit, args.max_new_tokens
-        )
-        for name, design in designs.items():
-            text = impl(IMPLEMENTER_PROMPT.format(skeleton=design))
-            _append(comp_path, {"name": name, "design": design, "implementation": text})
+        answer = gen(CODER_PROMPT.format(spec=c["spec"]))
+        _append(comp_path, {"name": c["name"], "crate": answer})
+        print(c["name"], flush=True)
 
 
 def _append(path: Path, row: dict) -> None:
@@ -223,69 +191,58 @@ def _cargo(files: dict[str, str], cmd: str, timeout: int = 180) -> tuple[bool, s
     return r.ok, r.output
 
 
-def score_one(role: str, crate: dict, comp: dict) -> dict:
-    row: dict = {"name": crate["name"]}
-    if role == "designer":
-        files = split_files(comp["design"])
-        row["has_cargo_toml"] = "Cargo.toml" in files
-        row["n_tests"] = sum(t.count("#[test]") for t in files.values())
-        row["sig_match"] = jaccard(signatures(files), signatures(crate["skeleton"]))
-        row["compiles"], row["log"] = (
-            _cargo(files, "cargo check --tests -q") if row["has_cargo_toml"] else (False, "")
-        )
-        row["ok"] = row["compiles"] and row["n_tests"] > 0
-
+def score_one(crate: dict, comp: dict) -> dict:
+    files = split_files(comp["crate"])
+    row: dict = {
+        "name": crate["name"],
+        "todo_left": has_placeholder(files),
+        "n_tests": sum(text.count("#[test]") for text in files.values()),
+        "sig_match": jaccard(signatures(files), signatures(crate["skeleton"])),
+        "compiles": False,
+        "ok": False,
+        "log": "",
+    }
+    if "Cargo.toml" not in files:
         return row
 
-    base = crate["skeleton"] if role == "implementer" else split_files(comp["design"])
-    files = base | split_files(comp["implementation"])
-    src = "".join(t for p, t in files.items() if p.startswith("src/"))
-    row["todo_left"] = "todo!()" in src
-    row["n_tests"] = sum(t.count("#[test]") for t in files.values())
+    row["compiles"], row["log"] = _cargo(files, "cargo check --tests -q")
+    if row["compiles"] and row["n_tests"] > 0 and not row["todo_left"]:
+        row["ok"], row["log"] = _cargo(files, "cargo test -q -- --test-threads=2")
 
-    if "Cargo.toml" not in files or row["todo_left"] or row["n_tests"] == 0:
-        row["ok"], row["log"] = False, ""
-        return row
-
-    row["ok"], row["log"] = _cargo(files, "cargo test -q -- --test-threads=2")
     return row
 
 
 def score(args: argparse.Namespace) -> None:
     from sandbox import parallel_map
 
-    comp_path, res_path = paths(args.role, args.model)
+    comp_path, res_path = paths(args.model)
     crates = {c["name"]: c for c in _crates(None)}
     comps = [json.loads(x) for x in comp_path.open(encoding="utf-8")]
-    rows = parallel_map(lambda c: score_one(args.role, crates[c["name"]], c), comps)
+    rows = parallel_map(lambda c: score_one(crates[c["name"]], c), comps)
 
     with res_path.open("w", encoding="utf-8", newline="\n") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
     n = len(rows) or 1
-    summary = {"role": args.role, "model": args.model, "n": len(rows)}
-    summary["pass_rate"] = sum(r["ok"] for r in rows) / n
-
-    if args.role == "designer":
-        summary["compile_rate"] = sum(r["compiles"] for r in rows) / n
-        summary["sig_match"] = sum(r["sig_match"] for r in rows) / n
-
+    summary = {
+        "model": args.model,
+        "n": len(rows),
+        "pass_rate": sum(r["ok"] for r in rows) / n,
+        "compile_rate": sum(r["compiles"] for r in rows) / n,
+        "sig_match": sum(r["sig_match"] for r in rows) / n,
+    }
     print(json.dumps(summary))
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(
-        description="Designer / implementer evaluation on held-out crates."
-    )
+    ap = argparse.ArgumentParser(description="Whole-crate evaluation on held-out crates.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("generate", "score"):
         p = sub.add_parser(name)
-        p.add_argument("--role", choices=["designer", "implementer", "pipeline"], required=True)
         p.add_argument("--model", required=True)
 
         if name == "generate":
-            p.add_argument("--implementer_model", default=None)
             p.add_argument("--load_in_4bit", action="store_true")
             p.add_argument("--max_new_tokens", type=int, default=4096)
             p.add_argument("--limit", type=int, default=None)

@@ -3,10 +3,14 @@ import threading
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from serve.chat import GenRequest, make_handler
+from serve.chat import GenRequest, decode_pieces, make_handler
+
+if TYPE_CHECKING:
+    from transformers import PreTrainedTokenizerBase
 
 
 class FakeEngine:
@@ -71,3 +75,20 @@ def test_engine_failure_is_reported(url):
 
     assert e.value.code == 500
     assert "broken" in post(url + "/v1/completions", {"prompt": "boom", "stream": True})
+
+
+def test_page_and_texts_are_served(url):
+    page = urllib.request.urlopen(url + "/", timeout=10).read().decode()
+    assert 'src="i18n.js"' in page
+    texts = json.loads(urllib.request.urlopen(url + "/locales", timeout=10).read())
+    assert texts["ja"]["chat"]["send"] == "送信" and texts["en"]["chat"]["send"] == "Send"
+
+
+def test_decode_pieces_never_splits_a_character():
+    class ByteTokenizer:
+        def decode(self, ids: list[int], skip_special_tokens: bool) -> str:
+            return bytes(ids).decode("utf-8", errors="replace")
+
+    tok = cast("PreTrainedTokenizerBase", ByteTokenizer())
+    pieces = list(decode_pieces(tok, "fn 送信".encode()))
+    assert pieces == ["f", "n", " ", "送", "信"]
