@@ -155,7 +155,7 @@ def make_task(row: dict[str, str]) -> PracticeTask | None:
     api = declarations(code, tests)
     spec = (
         f"{row['spec']}\n\nCrate name: `module`. Put everything into `src/lib.rs`. "
-        f"Keep these declarations exactly:\n\n```rust\n{api}\n```"
+        f"The tests use the items below, shown without their bodies. Write them in full with these exact signatures:\n\n```rust\n{api}\n```"
     )
     prompt = CODER_PROMPT.format(spec=spec, libraries=STD_ONLY)
     return PracticeTask(row["hexsha"], prompt, tests, len(code))
@@ -249,10 +249,10 @@ def solve(args: argparse.Namespace) -> None:
         done = {json.loads(line)["name"] for line in SOLVED.open(encoding="utf-8")}
 
     tasks = [task for task in tasks if task.name not in done]
-    # Shuffled blocks of similar size: batches waste little time and every size is covered.
+    # Smallest first: short answers are the ones the model finishes, and a batch waits for
+    # its longest answer.
     tasks.sort(key=lambda task: task.size)
     batches = [tasks[i : i + args.batch_size] for i in range(0, len(tasks), args.batch_size)]
-    random.Random(0).shuffle(batches)
 
     generator = Generator("practice", args.ckpt, True, args.max_new_tokens)
 
@@ -355,8 +355,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("solve")
     p.add_argument("--ckpt", type=Path, required=True)
     p.add_argument("--hours", type=float, default=3.0)
-    p.add_argument("--batch_size", type=int, default=6)
-    p.add_argument("--max_new_tokens", type=int, default=2500)
+    p.add_argument("--batch_size", type=int, default=8)
+    p.add_argument("--max_new_tokens", type=int, default=1500)
     p.add_argument("--temperature", type=float, default=0.6)
     p.set_defaults(run=solve)
 
