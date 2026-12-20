@@ -325,16 +325,22 @@ def to_sft(args: argparse.Namespace) -> None:
         row = json.loads(line)
         prompt = prompts[row["name"]]
         if row["ok"]:
-            pairs.append({"instruction": prompt, "context": [], "response": row["answer"]})
+            pairs.append({"instruction": prompt, "context": "", "response": row["answer"]})
         elif row.get("fix_ok"):
             pairs.append(
-                {"instruction": prompt, "context": row["fix_context"], "response": row["fix"]}
+                {
+                    "instruction": prompt,
+                    "context": json.dumps(row["fix_context"], ensure_ascii=False),
+                    "response": row["fix"],
+                }
             )
 
     own = len(pairs)
     human = [json.loads(line) for path in args.human for line in path.open(encoding="utf-8")]
+    # Short answers only: round 1 learned to write too much (docs/round1_report.md).
+    human = [row for row in human if len(row["response"]) <= args.max_human_chars]
     random.Random(0).shuffle(human)
-    pairs += [row | {"context": []} for row in human[: args.n_human]]
+    pairs += [row | {"context": ""} for row in human[: args.n_human]]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", encoding="utf-8", newline="\n") as out:
         for pair in pairs:
@@ -363,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("to_sft")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--n_human", type=int, default=0)
+    p.add_argument("--max_human_chars", type=int, default=6000)
     p.add_argument(
         "--human",
         type=Path,

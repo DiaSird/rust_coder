@@ -8,6 +8,8 @@ response tokens are trained (prompt labels are -100).
 
 from __future__ import annotations
 
+import json
+
 import random
 import zlib
 from typing import Any, Iterable
@@ -67,7 +69,11 @@ def sft_example(
     answer and the compiler error that the response fixes. They are part of the masked prompt.
     Pairs longer than ``seq_len`` come back empty and are filtered out.
     """
-    msgs = [{"role": "user", "content": example[prompt_field]}, *(example.get("context") or [])]
+    context = example.get("context") or []
+    if isinstance(context, str):  # stored as JSON text, so that every row has the same type
+        context = json.loads(context) if context else []
+
+    msgs = [{"role": "user", "content": example[prompt_field]}, *context]
     # Same prompt as in serve/chat.py and eval/agent_eval.py: the answer follows an empty
     # thinking block. Without the flag, Qwen3.5 leaves an open "<think>" before the answer.
     prompt = tokenizer.apply_chat_template(

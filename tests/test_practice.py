@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from agent.practice import fix_messages, make_task, split_tests
 from agent.run import Check
 from dataloaders.dataset import IGNORE, sft_example
@@ -65,7 +67,7 @@ class WordTokenizer:
 def test_a_fix_is_trained_with_the_error_in_the_masked_prompt():
     messages = fix_messages("task", {"src/lib.rs": "bad\n"}, Check("cargo test", False, "E0308"))
     tokenizer = WordTokenizer()
-    pair = {"instruction": "task", "context": messages[1:], "response": "good code"}
+    pair = {"instruction": "task", "context": json.dumps(messages[1:]), "response": "good code"}
     example = sft_example(pair, tokenizer, "instruction", "response", 4096)
 
     trained = [tokenizer.words[i] for i in example["labels"] if i != IGNORE]
