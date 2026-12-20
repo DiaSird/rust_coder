@@ -34,6 +34,8 @@ import pyarrow.parquet as pq
 import tree_sitter_rust
 from tree_sitter import Language, Node, Parser
 
+from agent.answer import CODER_PROMPT, STD_ONLY, has_placeholder, write_answer
+
 RUST = Language(tree_sitter_rust.language())
 ALLOWED_ROOTS = {"std", "core", "alloc", "self", "super"}
 
@@ -260,34 +262,42 @@ def iter_examples(pattern: str, limit: int | None) -> Iterator[Example]:
                     return
 
 
-CODER_PROMPT = (
-    "Write a single-file Rust module for the requirements below, with doc comments and unit "
-    "tests. Implement every function completely; do not leave placeholders such as `todo!()`. "
-    "Use only the standard library.\n\nRequirements:\n{spec}"
-)
+# The files come without a manifest; as a crate they need this one.
+MANIFEST = """[package]
+name = "module"
+version = "0.1.0"
+edition = "2021"
+"""
 
 
 def to_sft(src: Path, out_dir: Path) -> int:
-    """Write verified examples as spec -> complete module pairs (instruction/response)."""
+    """Write spec -> complete crate pairs (instruction/response).
+
+    Only crates that pass ``cargo test`` are kept: some examples in doc comments do not
+    compile, which the earlier check of the bare file does not notice.
+    """
+    from agent.run import check_in_sandbox
+    from sandbox import parallel_map
+
+    examples: list[tuple[str, dict[str, str]]] = []
+    for line in src.open(encoding="utf-8"):
+        example = json.loads(line)
+        files = {"Cargo.toml": MANIFEST, "src/lib.rs": example["solution"]}
+        if not has_placeholder(files):
+            examples.append((example["spec"], files))
+
+    passed = parallel_map(lambda example: check_in_sandbox(example[1]).ok, examples)
     out_dir.mkdir(parents=True, exist_ok=True)
-    count = 0
-    with (
-        src.open(encoding="utf-8") as examples,
-        (out_dir / "coder.jsonl").open("w", encoding="utf-8", newline="\n") as out,
-    ):
-        for line in examples:
-            ex = json.loads(line)
-            if "todo!(" in ex["solution"] or "unimplemented!(" in ex["solution"]:
-                continue
+    with (out_dir / "coder.jsonl").open("w", encoding="utf-8", newline="\n") as out:
+        for (spec, files), ok in zip(examples, passed):
+            if ok:
+                pair = {
+                    "instruction": CODER_PROMPT.format(spec=spec, libraries=STD_ONLY),
+                    "response": write_answer(files),
+                }
+                out.write(json.dumps(pair, ensure_ascii=False) + "\n")
 
-            pair = {
-                "instruction": CODER_PROMPT.format(spec=ex["spec"]),
-                "response": f"```rust\n{ex['solution']}```",
-            }
-            out.write(json.dumps(pair, ensure_ascii=False) + "\n")
-            count += 1
-
-    return count
+    return sum(passed)
 
 
 def main(argv: list[str] | None = None) -> int:

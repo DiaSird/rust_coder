@@ -17,10 +17,7 @@ works on whole published crates instead. Stages:
    the skeleton and ``cargo test`` on the original.
 5. ``to_sft``: write the training pairs spec -> complete crate, and the held-out crates.
 
-Multi-file text uses one format everywhere (also what the agent must emit)::
-
-    === path/to/file ===
-    <file contents>
+The answer format (design, then one file after another) is defined in agent/answer.py.
 
 Usage:
     tar -xzf db-dump.tar.gz -C F:/Soft/Python/crates-raw/dump  # crates/versions/dependencies.csv
@@ -48,6 +45,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from agent.answer import CODER_PROMPT, STD_ONLY, has_placeholder, write_answer
+
 RAW = Path("F:/Soft/Python/crates-raw")
 OUT = Path("data/crates")
 CUTOFF = "2023-01-01"  # same "before AI code assistants were common" rule as The Stack
@@ -67,26 +66,6 @@ PERMISSIVE = {
     "BSL-1.0",
     "MIT-0",
 }
-FILE_HEADER = "=== {path} ==="
-_HEADER_RE = re.compile(r"^=== (.+?) ===$", re.M)
-
-
-def join_files(files: dict[str, str]) -> str:
-    """Files -> the multi-file text format."""
-    return "\n".join(
-        FILE_HEADER.format(path=p) + "\n" + t.rstrip("\n") + "\n" for p, t in files.items()
-    )
-
-
-def split_files(text: str) -> dict[str, str]:
-    """Inverse of :func:`join_files`."""
-    heads = list(_HEADER_RE.finditer(text))
-    out: dict[str, str] = {}
-    for i, m in enumerate(heads):
-        end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
-        out[m.group(1)] = text[m.end() + 1 : end].rstrip("\n") + "\n"
-
-    return out
 
 
 def license_ok(expr: str) -> bool:
@@ -363,15 +342,7 @@ def build_all(
 
 # --------------------------------------------------------------------------- SFT
 
-CODER_PROMPT = (
-    "Write a Rust library crate for the requirements below: Cargo.toml and every source "
-    "file, with doc comments and tests. Implement every function completely; do not leave "
-    "placeholders such as `todo!()`. Use only the standard library (no dependencies). "
-    "Output each file as a `=== path ===` line followed by its contents.\n\n"
-    "Requirements:\n{spec}"
-)
 MIN_FUNCTIONS = 3  # smaller crates are mostly "hello world" uploads
-PLACEHOLDER = re.compile(r"\b(?:todo|unimplemented)!\s*[(\[{]")
 # Cargo.toml entries that say nothing about the code (and may hold names and mail addresses)
 METADATA = {
     *("authors", "categories", "documentation", "exclude", "homepage", "include", "keywords"),
@@ -478,8 +449,8 @@ def to_sft(
 
             used.update(hashes)
             pair = {
-                "instruction": CODER_PROMPT.format(spec=ex["spec"]),
-                "response": join_files(files),
+                "instruction": CODER_PROMPT.format(spec=ex["spec"], libraries=STD_ONLY),
+                "response": write_answer(files),
             }
             train.write(json.dumps(pair, ensure_ascii=False) + "\n")
             n_train += 1
@@ -491,10 +462,6 @@ def full_crate(ex: dict) -> dict[str, str]:
     """All files of the original crate, with a tidy Cargo.toml."""
     files: dict[str, str] = ex["skeleton"] | ex["solution"]
     return files | {"Cargo.toml": clean_manifest(files["Cargo.toml"])}
-
-
-def has_placeholder(files: dict[str, str]) -> bool:
-    return any(PLACEHOLDER.search(text) for name, text in files.items() if name.endswith(".rs"))
 
 
 def main(argv: list[str] | None = None) -> int:

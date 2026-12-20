@@ -4,16 +4,14 @@ Fine-tuning Qwen3.5-4B into a Rust specialist that trains and runs on a single 6
 (RTX 3060 Laptop).
 
 The goal is code quality close to a frontier model on Rust tasks whose result can be checked
-with tests. A small model rarely gets there in one shot, so the agent works in three steps:
+with tests. A small model rarely gets there in one shot, so the agent works in steps:
 
-1. The model turns the requirements directly into a complete crate: design, code and tests. It
-   writes several candidates.
-2. The compiler, clippy and the tests check each candidate. The model gets the errors and fixes
-   them.
-3. The best candidate that passes is kept.
+1. **Design**: the model lists the files, types and functions.
+2. **Implementation**: it announces and writes one file after another, including tests.
+3. **Check**: clippy and the tests run in an isolated container.
+4. **Fix**: the model gets the error and repairs its code, until the crate passes.
 
-One 4B model does all of this. The training and the checks exist; the loop that connects them
-(steps 2 and 3) is still to be written.
+One 4B model does all of this. With several candidates, the best one that passes is kept.
 
 The project is in progress. [docs/design.md](docs/design.md) (Japanese) has the plan and the
 measured results so far.
@@ -48,7 +46,15 @@ Training uses QLoRA (4-bit base, LoRA r=16) and needs nearly all of the 6 GB. Se
 The training data is built by `dataloaders/skeleton.py` (The Stack) and `dataloaders/crates.py`
 (crates.io). It is not part of this repository.
 
-### Changing the model architecture
+### Model architecture
+
+![Architecture of Qwen3.5-4B](docs/images/architecture.svg)
+
+Three linear attention layers, whose memory does not grow with the text, are followed by one
+softmax attention layer. This repeats eight times.
+[docs/architecture.md](docs/architecture.md) (Japanese) explains the parts.
+
+### Changing the architecture
 
 `models/qwen35/` is Qwen3.5 written out in plain PyTorch. It loads the published weights, so
 you can add or change parts and keep the pretrained knowledge:
@@ -73,6 +79,18 @@ powershell -ExecutionPolicy Bypass -File serve/start_chat.ps1 -Implementation cu
 Open http://127.0.0.1:8766, or use the OpenAI-compatible API at `http://127.0.0.1:8766/v1`. The
 server loads the newest checkpoint and reads it again whenever training saves one. The 4B model
 does not fit on the GPU next to a 4B training run.
+
+## Agent
+
+With the chat server running:
+
+```bash
+python -m agent.run "A crate that parses and compares semantic versions" --out my_crate
+python -m agent.run "..." --out my_crate --candidates 4 --max_fixes 6
+```
+
+It works with any OpenAI-compatible server (`--url`). Only the standard library is supported so
+far. Solutions that pass are kept in `runs/agent/solved.jsonl` for further training.
 
 ## Dashboard
 
@@ -108,6 +126,7 @@ train.py       training entry point (LightningCLI: fit / cache / export)
 configs/       one YAML file per training run
 models/        training module, and our own Qwen3.5 in models/qwen35/
 dataloaders/   building the data sets and feeding them to training
+agent/         instruction -> design -> code -> check -> fix
 eval/          benchmarks, sandbox, quality score, dashboard
 serve/         chat server and page
 locales/       texts of the web pages

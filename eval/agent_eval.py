@@ -23,11 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "eval"))
 
-from dataloaders.crates import (  # noqa: E402
-    CODER_PROMPT,
-    has_placeholder,
-    split_files,
-)
+from agent.answer import CODER_PROMPT, STD_ONLY, has_placeholder, split_files  # noqa: E402
 from hf_types import as_generating  # noqa: E402
 
 OUT = ROOT / "runs" / "agent_eval"
@@ -45,9 +41,8 @@ def paths(model: str) -> tuple[Path, Path]:
 
 
 def clean(text: str) -> str:
-    """Drop a thinking block and code fences around the multi-file answer."""
-    text = _THINK.sub("", text)
-    return re.sub(r"^```[a-z]*\n|\n```\s*$", "", text.strip(), flags=re.M)
+    """Drop a thinking block."""
+    return _THINK.sub("", text).strip()
 
 
 # --------------------------------------------------------------------------- signatures
@@ -168,7 +163,7 @@ def generate(args: argparse.Namespace) -> None:
 
     gen = Generator(args.model, args.load_in_4bit, args.max_new_tokens)
     for c in todo:
-        answer = gen(CODER_PROMPT.format(spec=c["spec"]))
+        answer = gen(CODER_PROMPT.format(spec=c["spec"], libraries=STD_ONLY))
         _append(comp_path, {"name": c["name"], "crate": answer})
         print(c["name"], flush=True)
 

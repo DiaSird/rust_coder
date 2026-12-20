@@ -1,6 +1,7 @@
 import pytest
 
-from dataloaders.crates import build_crate, full_crate, join_files
+from agent.answer import join_files
+from dataloaders.crates import build_crate, full_crate
 from eval.agent_eval import clean, score_one, signatures
 from tests.test_crates import LIB, TOML, _crate
 
@@ -14,7 +15,7 @@ def _example(tmp_path):
 
 
 def test_clean_and_signatures():
-    assert clean("<think>x</think>\n```\n=== a ===\nb\n```") == "=== a ===\nb"
+    assert clean("<think>x</think>\n=== a ===\nb\n") == "=== a ===\nb"
     assert signatures({"src/lib.rs": LIB}) == {"add(a: i32, b: i32) -> i32"}
 
 

@@ -5,13 +5,11 @@ import tomllib
 
 import pytest
 
+from agent.answer import has_placeholder, split_files
 from dataloaders.crates import (
     build_crate,
     clean_manifest,
-    has_placeholder,
-    join_files,
     license_ok,
-    split_files,
     to_sft,
     verify,
 )
@@ -48,9 +46,7 @@ def _crate(tmp_path, files: dict[str, str]):
     return path
 
 
-def test_file_format_roundtrip_and_license():
-    files = {"Cargo.toml": TOML, "src/lib.rs": LIB}
-    assert split_files(join_files(files)) == files
+def test_license():
     assert license_ok("MIT OR Apache-2.0") and not license_ok("GPL-3.0") and not license_ok("")
 
 

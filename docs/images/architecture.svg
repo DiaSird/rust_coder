@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 900" font-family="system-ui,Segoe UI,Helvetica,Arial,sans-serif" role="img" aria-label="Architecture of Qwen3.5-4B: 32 layers, three linear attention layers followed by one softmax attention layer, repeated 8 times">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#7b8794"/></marker></defs>
+<rect width="1240" height="900" fill="#f6f7f9"/>
+<rect x="20" y="20" width="340" height="860" rx="10" fill="#fff" stroke="#d5dae0"/>
+<text x="38" y="48" font-size="16" fill="#1f2933" font-weight="700" text-anchor="start">Qwen3.5-4B, text part</text>
+<rect x="60.0" y="60" width="220" height="32" rx="6" fill="#f1f3f5" stroke="#adb5bd" stroke-width="1.5"/>
+<text x="170" y="81.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Token ids</text>
+<polyline points="170,92 170,112" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="60.0" y="112" width="220" height="46" rx="6" fill="#f1f3f5" stroke="#adb5bd" stroke-width="1.5"/>
+<text x="170" y="132.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Token embedding</text>
+<text x="170" y="149.0" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">248,320 tokens × 2,560</text>
+<polyline points="170,158 170,196" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="45" y="184" width="250" height="300" rx="10" fill="#fafbfc" stroke="#7b8794" stroke-dasharray="3 3"/>
+<rect x="60.0" y="196" width="220" height="44" rx="6" fill="#e3f0fb" stroke="#4c8fcb" stroke-width="1.5"/>
+<text x="170" y="223.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Linear attention layer</text>
+<polyline points="170,240 170,260" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="60.0" y="260" width="220" height="44" rx="6" fill="#e3f0fb" stroke="#4c8fcb" stroke-width="1.5"/>
+<text x="170" y="287.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Linear attention layer</text>
+<polyline points="170,304 170,324" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="60.0" y="324" width="220" height="44" rx="6" fill="#e3f0fb" stroke="#4c8fcb" stroke-width="1.5"/>
+<text x="170" y="351.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Linear attention layer</text>
+<polyline points="170,368 170,388" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="60.0" y="388" width="220" height="44" rx="6" fill="#fdebd8" stroke="#d9822b" stroke-width="1.5"/>
+<text x="170" y="415.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Softmax attention layer</text>
+<text x="170" y="454" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">this block of 4 repeats 8 times</text>
+<text x="170" y="470" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">= 32 layers</text>
+<polyline points="170,484 170,512" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="60.0" y="512" width="220" height="32" rx="6" fill="#f4f0fb" stroke="#9a7fd1" stroke-width="1.5"/>
+<text x="170" y="533.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">RMSNorm</text>
+<polyline points="170,544 170,592" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="60.0" y="592" width="220" height="46" rx="6" fill="#f1f3f5" stroke="#adb5bd" stroke-width="1.5"/>
+<text x="170" y="612.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Output layer</text>
+<text x="170" y="629.0" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">shares the embedding weights</text>
+<polyline points="170,638 170,664" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="60.0" y="664" width="220" height="32" rx="6" fill="#f1f3f5" stroke="#adb5bd" stroke-width="1.5"/>
+<text x="170" y="685.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Next token (t + 1)</text>
+<rect x="60.0" y="748" width="220" height="46" rx="6" fill="#fff" stroke="#adb5bd" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="170" y="768.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">MTP head (optional)</text>
+<text x="170" y="785.0" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">1 softmax attention layer</text>
+<polyline points="170,568 322,568 322,771 280,771" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<polyline points="60,680 38,680 38,771 60,771" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<polyline points="170,794 170,816" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<rect x="60.0" y="816" width="220" height="32" rx="6" fill="#fff" stroke="#adb5bd" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="170" y="837.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Token after next (t + 2)</text>
+<rect x="380" y="20" width="260" height="860" rx="10" fill="#fff" stroke="#d5dae0"/>
+<text x="398" y="48" font-size="16" fill="#1f2933" font-weight="700" text-anchor="start">One layer</text>
+<text x="500" y="82" font-size="13" fill="#52606d" font-weight="400" text-anchor="middle">input</text>
+<polyline points="500,90 500,130" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="415.0" y="130" width="170" height="32" rx="6" fill="#f4f0fb" stroke="#9a7fd1" stroke-width="1.5"/>
+<text x="500" y="151.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">RMSNorm</text>
+<polyline points="500,162 500,196" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="415.0" y="196" width="170" height="60" rx="6" fill="#e3f0fb" stroke="#4c8fcb" stroke-width="1.5"/>
+<text x="500" y="223.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Token mixer</text>
+<text x="500" y="240.0" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">linear or softmax attention</text>
+<polyline points="500,256 500,294" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<circle cx="500" cy="306" r="12" fill="#fff" stroke="#7b8794" stroke-width="1.5"/>
+<text x="500" y="311" font-size="16" fill="#1f2933" font-weight="400" text-anchor="middle">+</text>
+<polyline points="500,108 612,108 612,306 513,306" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="500,318 500,400" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="415.0" y="400" width="170" height="32" rx="6" fill="#f4f0fb" stroke="#9a7fd1" stroke-width="1.5"/>
+<text x="500" y="421.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">RMSNorm</text>
+<polyline points="500,432 500,466" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="415.0" y="466" width="170" height="60" rx="6" fill="#e6f5ea" stroke="#4ba36a" stroke-width="1.5"/>
+<text x="500" y="493.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">MLP (SwiGLU)</text>
+<text x="500" y="510.0" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">2,560 → 9,216 → 2,560</text>
+<polyline points="500,526 500,564" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<circle cx="500" cy="576" r="12" fill="#fff" stroke="#7b8794" stroke-width="1.5"/>
+<text x="500" y="581" font-size="16" fill="#1f2933" font-weight="400" text-anchor="middle">+</text>
+<polyline points="500,360 612,360 612,576 513,576" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="500,588 500,640" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="500" y="660" font-size="13" fill="#52606d" font-weight="400" text-anchor="middle">output</text>
+<text x="500" y="724" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">The mixer moves information</text>
+<text x="500" y="741" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">between tokens. The MLP works on</text>
+<text x="500" y="758" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">each token on its own.</text>
+<rect x="660" y="20" width="560" height="440" rx="10" fill="#fff" stroke="#d5dae0"/>
+<text x="678" y="48" font-size="16" fill="#1f2933" font-weight="700" text-anchor="start">Linear attention (GatedDeltaNet): 24 of 32 layers</text>
+<text x="930" y="74" font-size="14" fill="#52606d" font-weight="400" text-anchor="middle">x</text>
+<polyline points="930,80 930,94 800,94 800,112" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="930,94 1060,94 1060,112" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="690.0" y="112" width="220" height="46" rx="6" fill="#e3f0fb" stroke="#4c8fcb" stroke-width="1.5"/>
+<text x="800" y="132.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Linear → q, k, v</text>
+<text x="800" y="149.0" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">q, k: 16 heads, v: 32 heads, × 128</text>
+<polyline points="800,158 800,176" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="690.0" y="176" width="220" height="32" rx="6" fill="#e3f0fb" stroke="#4c8fcb" stroke-width="1.5"/>
+<text x="800" y="197.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Causal conv (4 tokens), SiLU</text>
+<polyline points="800,208 800,236" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="935.0" y="112" width="250" height="46" rx="6" fill="#e3f0fb" stroke="#4c8fcb" stroke-width="1.5"/>
+<text x="1060" y="132.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Linear → β, decay, gate</text>
+<text x="1060" y="149.0" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">write strength, forgetting, output gate</text>
+<polyline points="1060,158 1060,216 900,216 900,236" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="680" y="236" width="330" height="92" rx="6" fill="#e3f0fb" stroke="#4c8fcb" stroke-width="1.5"/>
+<text x="845" y="258" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Memory S (fixed size, per head)</text>
+<text x="845" y="280" font-size="13" fill="#1f2933" font-weight="400" text-anchor="middle">forget: S ← decay · S</text>
+<text x="845" y="299" font-size="13" fill="#1f2933" font-weight="400" text-anchor="middle">write: S ← S + β · k (v − Sᵀk)ᵀ</text>
+<text x="845" y="318" font-size="13" fill="#1f2933" font-weight="400" text-anchor="middle">read: Sᵀq</text>
+<polyline points="845,328 845,352" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="680.0" y="352" width="330" height="32" rx="6" fill="#f4f0fb" stroke="#9a7fd1" stroke-width="1.5"/>
+<text x="845" y="373.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">RMSNorm, then × SiLU(gate)</text>
+<polyline points="1120,158 1120,368 1010,368" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="845,384 845,404" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="680.0" y="404" width="330" height="32" rx="6" fill="#e3f0fb" stroke="#4c8fcb" stroke-width="1.5"/>
+<text x="845" y="425.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Linear → output</text>
+<rect x="660" y="480" width="560" height="400" rx="10" fill="#fff" stroke="#d5dae0"/>
+<text x="678" y="508" font-size="16" fill="#1f2933" font-weight="700" text-anchor="start">Softmax attention: 8 of 32 layers</text>
+<text x="930" y="534" font-size="14" fill="#52606d" font-weight="400" text-anchor="middle">x</text>
+<polyline points="930,540 930,554 800,554 800,572" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="930,554 1060,554 1060,572" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="690.0" y="572" width="220" height="46" rx="6" fill="#fdebd8" stroke="#d9822b" stroke-width="1.5"/>
+<text x="800" y="592.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Linear → q, k, v</text>
+<text x="800" y="609.0" font-size="12" fill="#52606d" font-weight="400" text-anchor="middle">q: 16 heads, k, v: 4 heads, × 256</text>
+<polyline points="800,618 800,636" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="970.0" y="572" width="180" height="46" rx="6" fill="#fdebd8" stroke="#d9822b" stroke-width="1.5"/>
+<text x="1060" y="600.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Linear → gate</text>
+<rect x="690.0" y="636" width="220" height="32" rx="6" fill="#f4f0fb" stroke="#9a7fd1" stroke-width="1.5"/>
+<text x="800" y="657.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">RMSNorm on q and k</text>
+<polyline points="800,668 800,686" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="690.0" y="686" width="220" height="32" rx="6" fill="#fdebd8" stroke="#d9822b" stroke-width="1.5"/>
+<text x="800" y="707.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">RoPE on 25% of each head</text>
+<polyline points="800,718 800,736" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="690.0" y="736" width="220" height="32" rx="6" fill="#fdebd8" stroke="#d9822b" stroke-width="1.5"/>
+<text x="800" y="757.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Attention to all earlier tokens</text>
+<polyline points="800,768 800,786" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="690.0" y="786" width="220" height="32" rx="6" fill="#f4f0fb" stroke="#9a7fd1" stroke-width="1.5"/>
+<text x="800" y="807.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">× sigmoid(gate)</text>
+<polyline points="1060,618 1060,802 910,802" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="800,818 800,836" fill="none" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="690.0" y="836" width="220" height="32" rx="6" fill="#fdebd8" stroke="#d9822b" stroke-width="1.5"/>
+<text x="800" y="857.0" font-size="14" fill="#1f2933" font-weight="600" text-anchor="middle">Linear → output</text>
+</svg>
