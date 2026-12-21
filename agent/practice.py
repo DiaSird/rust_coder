@@ -348,7 +348,7 @@ def to_sft(args: argparse.Namespace) -> None:
         task = json.loads(line)
         prompts[task["name"]] = task["prompt"]
 
-    pairs: list[dict[str, object]] = []
+    pairs: list[dict[str, str]] = []
     kept_out = holdout()
     for line in SOLVED.open(encoding="utf-8"):
         row = json.loads(line)
@@ -359,13 +359,7 @@ def to_sft(args: argparse.Namespace) -> None:
         if row["ok"]:
             pairs.append({"instruction": prompt, "context": "", "response": row["answer"]})
         elif row.get("fix_ok"):
-            pairs.append(
-                {
-                    "instruction": prompt,
-                    "context": json.dumps(row["fix_context"], ensure_ascii=False),
-                    "response": row["fix"],
-                }
-            )
+            pairs.append({"instruction": prompt} | as_edit_fix(row["fix_context"], row["fix"]))
 
     own = len(pairs)
     human = [json.loads(line) for path in args.human for line in path.open(encoding="utf-8")]
@@ -373,12 +367,35 @@ def to_sft(args: argparse.Namespace) -> None:
     human = [row for row in human if len(row["response"]) <= args.max_human_chars]
     random.Random(0).shuffle(human)
     pairs += [row | {"context": ""} for row in human[: args.n_human]]
+    for path in args.extra:  # e.g. fix and edit pairs (dataloaders/fix_data.py)
+        for line in path.open(encoding="utf-8"):
+            row = json.loads(line)
+            pairs.append({key: row[key] for key in ("instruction", "context", "response")})
+
+    random.Random(1).shuffle(pairs)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", encoding="utf-8", newline="\n") as out:
         for pair in pairs:
             out.write(json.dumps(pair, ensure_ascii=False) + "\n")
 
-    print(f"{own} own answers + {len(pairs) - own} human-written pairs -> {args.out}")
+    print(
+        f"{own} own answers, {args.n_human} human-written pairs, {len(pairs)} in all -> {args.out}"
+    )
+
+
+def as_edit_fix(context: list[Message], fix: str) -> dict[str, str]:
+    """A fix from the time of whole-file fixes, rewritten as edits (agent/edits.py)."""
+    from agent.answer import FIX_PROMPT, OLD_FIX_INSTRUCTION, split_files
+    from agent.edits import make_edits
+
+    before = split_files(context[0]["content"])
+    after = before | split_files(fix)
+    explanation = fix[: fix.find("===")].strip() if "===" in fix else ""
+    new_instruction = FIX_PROMPT[FIX_PROMPT.index("Explain") :]
+    request = context[1]["content"].replace(OLD_FIX_INSTRUCTION, new_instruction)
+    context = [context[0], {"role": "user", "content": request}]
+    response = (explanation + "\n\n" if explanation else "") + make_edits(before, after)
+    return {"context": json.dumps(context, ensure_ascii=False), "response": response}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -403,6 +420,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--n_human", type=int, default=0)
     p.add_argument("--max_human_chars", type=int, default=6000)
+    p.add_argument("--extra", type=Path, nargs="*", default=[], help="more pair files")
     p.add_argument(
         "--human",
         type=Path,

@@ -35,7 +35,7 @@ STD_ONLY = "Use only the standard library (no dependencies)."
 
 FIX_PROMPT = (
     "`{command}` failed:\n\n```text\n{output}\n```\n\n"
-    "Explain the cause in one or two sentences and fix it with edits (agent/edits.py): for each "
+    "Explain the cause in one or two sentences and fix it with edits: for each "
     "file write `=== edit <path> ===`, then for each change `<<<<<<< SEARCH`, the exact lines to "
     "replace (only a few, unique in the file), `=======`, the new lines and `>>>>>>> REPLACE`, "
     "and end the file with `=== end ===`. Write a whole file only when it is new."

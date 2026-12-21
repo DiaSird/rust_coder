@@ -1,0 +1,63 @@
+# Round 3: teach fixes as SEARCH/REPLACE edits (agent/edits.py). Continues round 2.
+# Data:  python -m dataloaders.fix_data --out data/fixes/fixes.jsonl --per_file 2
+#        python -m dataloaders.fix_data --commits data/commitpackft/data/rust/data.jsonl --out data/fixes/commits.jsonl
+#        python -m agent.practice to_sft --out data/round3/train.jsonl --n_human 300 \
+#            --extra data/fixes/fixes.jsonl data/fixes/commits.jsonl
+# Train: python train.py fit -c configs/coder_qwen35_4b_r3.yaml
+seed_everything: 42
+
+trainer:
+  accelerator: auto
+  devices: 1
+  # bf16-true would cast the 4-bit base and fail; mixed keeps NF4 weights as is.
+  precision: bf16-mixed
+  max_epochs: 2
+  accumulate_grad_batches: 8
+  gradient_clip_val: 1.0
+  log_every_n_steps: 1
+  val_check_interval: 0.25
+  limit_val_batches: 100
+  default_root_dir: ckpt/coder_qwen35_4b_r3
+  callbacks:
+    - class_path: utils.callbacks.ProgressLog
+      init_args:
+        mode: sft
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        dirpath: ckpt/coder_qwen35_4b_r3/checkpoints
+        monitor: val/loss
+        save_top_k: 2
+        filename: "{step:06d}-{val/loss:.3f}"
+        auto_insert_metric_name: false
+    - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+      init_args:
+        dirpath: ckpt/coder_qwen35_4b_r3/checkpoints
+        every_n_train_steps: 10 # an epoch has only about 100 steps
+        save_top_k: 1
+        save_last: true
+        filename: "step{step:06d}"
+        auto_insert_metric_name: false
+
+model:
+  model_name: Qwen/Qwen3.5-4B
+  load_in_4bit: true
+  lora_r: 16
+  lora_alpha: 32
+  lr: 5.0e-5
+  # Continue from round 2 (new optimizer, step 0).
+  init_from: ckpt/coder_qwen35_4b_r2/checkpoints/000043-0.181.ckpt
+  warmup_ratio: 0.03
+  optimizer: paged_adamw_8bit
+  loss_chunk_size: 128
+
+data:
+  mode: sft
+  # Single-file (The Stack) and whole-crate (crates.io) code; both human-written.
+  train_files:
+    - data/round3/train.jsonl
+  val_fraction: 0.02
+  prompt_field: instruction
+  response_field: response
+  seq_len: 4096
+  batch_size: 1
+  num_workers: 2

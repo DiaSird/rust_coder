@@ -74,3 +74,22 @@ def test_a_fix_is_trained_with_the_error_in_the_masked_prompt():
     assert trained == ["good", "code", "<end>"]
     masked = [tokenizer.words[i] for i, y in zip(example["input_ids"], example["labels"]) if y < 0]
     assert "E0308" in masked and masked.count("<user>") == 2
+
+
+def test_a_whole_file_fix_becomes_an_edit():
+    from agent.answer import OLD_FIX_INSTRUCTION
+    from agent.edits import apply_edits, parse_edits
+    from agent.practice import as_edit_fix
+
+    old = "pub fn f() -> u32 {\n    1u8\n}\n\nfn g() {}\n"
+    context = [
+        {"role": "assistant", "content": f"=== src/lib.rs ===\n{old}=== end ===\n"},
+        {"role": "user", "content": "`cargo test` failed: E0308\n\n" + OLD_FIX_INSTRUCTION},
+    ]
+    fix = "The type is wrong.\n=== src/lib.rs ===\n" + old.replace("1u8", "1") + "=== end ===\n"
+    pair = as_edit_fix(context, fix)
+    request = json.loads(pair["context"])[1]["content"]
+    assert OLD_FIX_INSTRUCTION not in request and "<<<<<<< SEARCH" in request
+    assert pair["response"].startswith("The type is wrong.") and "fn g()" not in pair["response"]
+    files, problems = apply_edits({"src/lib.rs": old}, parse_edits(pair["response"]))
+    assert problems == [] and "    1\n" in files["src/lib.rs"]
