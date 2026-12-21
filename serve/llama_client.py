@@ -8,10 +8,14 @@ serve/llamacpp.md, with --jinja so that the template of the model is used.
 from __future__ import annotations
 
 import json
+import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 Message = dict[str, str]
+RETRIES = 6
+WAIT = 60  # seconds
 
 
 class LlamaServer:
@@ -32,10 +36,22 @@ class LlamaServer:
             json.dumps(body).encode(),
             {"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(request, timeout=3600) as response:
-            answer = json.loads(response.read())
+        for attempt in range(RETRIES):
+            try:
+                with urllib.request.urlopen(request, timeout=3600) as response:
+                    answer = json.loads(response.read())
 
-        return answer["choices"][0]["message"]["content"] or ""
+                return answer["choices"][0]["message"]["content"] or ""
+            except (urllib.error.URLError, ConnectionError) as error:
+                # The GPU driver sometimes fails ("CUDA error: unknown error") and the server
+                # restarts (docker --restart on-failure), which takes about two minutes.
+                if attempt == RETRIES - 1:
+                    raise
+
+                print(f"[llama] {error}; retrying in {WAIT}s", flush=True)
+                time.sleep(WAIT)
+
+        raise AssertionError("unreachable")
 
     def chat_all(self, conversations: list[list[Message]], temperature: float = 0.0) -> list[str]:
         with ThreadPoolExecutor(self.parallel) as pool:

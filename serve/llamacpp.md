@@ -21,7 +21,7 @@ sh serve/to_gguf.sh round1          # -> F:/Soft/Python/hf-cache/gguf/round1-Q4_
 ## 3. Start the server (GPU)
 
 ```sh
-docker run -d --name rc-llama --gpus all -p 127.0.0.1:8080:8080 \
+docker run -d --name rc-llama --restart on-failure:20 --gpus all -p 127.0.0.1:8080:8080 \
   -v F:/Soft/Python/hf-cache:/cache ghcr.io/ggml-org/llama.cpp:full-cuda --server \
   -m /cache/gguf/round1-Q4_K_M.gguf --jinja -ngl 99 -c 49152 -np 8 \
   --host 0.0.0.0 --port 8080
