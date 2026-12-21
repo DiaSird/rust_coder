@@ -44,6 +44,8 @@ from agent.run import MAX_OUTPUT, Check, Message, check_files, check_in_sandbox 
 
 TASKS = ROOT / "data" / "practice" / "tasks.jsonl"
 SOLVED = ROOT / "data" / "practice" / "answers.jsonl"
+# Tasks kept for evaluation (eval/server_eval.py): never solved for training.
+HOLDOUT = ROOT / "data" / "practice" / "holdout.json"
 HIDDEN = "original_tests"  # name of the module with the original tests
 
 
@@ -216,6 +218,10 @@ def _crate(code: str) -> dict[str, str]:
 # --------------------------------------------------------------------------- solve
 
 
+def holdout() -> set[str]:
+    return set(json.loads(HOLDOUT.read_text())) if HOLDOUT.exists() else set()
+
+
 def check_answer(task: PracticeTask, files: dict[str, str]) -> Check:
     """The model's own tests and the original tests must pass."""
 
@@ -285,7 +291,7 @@ def solve(args: argparse.Namespace) -> None:
     if SOLVED.exists():
         done = {json.loads(line)["name"] for line in SOLVED.open(encoding="utf-8")}
 
-    tasks = [task for task in tasks if task.name not in done]
+    tasks = [task for task in tasks if task.name not in done | holdout()]
     # Smallest first: short answers are the ones the model finishes, and a batch waits for
     # its longest answer.
     tasks.sort(key=lambda task: task.size)
@@ -342,8 +348,12 @@ def to_sft(args: argparse.Namespace) -> None:
         prompts[task["name"]] = task["prompt"]
 
     pairs: list[dict[str, object]] = []
+    kept_out = holdout()
     for line in SOLVED.open(encoding="utf-8"):
         row = json.loads(line)
+        if row["name"] in kept_out:
+            continue
+
         prompt = prompts[row["name"]]
         if row["ok"]:
             pairs.append({"instruction": prompt, "context": "", "response": row["answer"]})
