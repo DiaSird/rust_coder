@@ -42,6 +42,14 @@ class LlamaServer:
                     answer = json.loads(response.read())
 
                 return answer["choices"][0]["message"]["content"] or ""
+            except urllib.error.HTTPError as error:
+                if error.code == 400:  # e.g. the conversation does not fit the context
+                    return ""
+                if attempt == RETRIES - 1:
+                    raise
+
+                print(f"[llama] {error}; retrying in {WAIT}s", flush=True)
+                time.sleep(WAIT)
             except (urllib.error.URLError, ConnectionError) as error:
                 # The GPU driver sometimes fails ("CUDA error: unknown error") and the server
                 # restarts (docker --restart on-failure), which takes about two minutes.
