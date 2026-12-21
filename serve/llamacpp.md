@@ -15,7 +15,7 @@ docker compose run --rm -e HF_HUB_OFFLINE=1 train \
 ## 2. Convert to GGUF and quantize (CPU)
 
 ```sh
-sh serve/to_gguf.sh round1          # -> F:/Soft/Python/hf-cache/gguf/round1-Q4_K_M.gguf
+sh serve/to_gguf.sh round1 Q8_0     # -> F:/Soft/Python/hf-cache/gguf/round1-Q8_0.gguf
 ```
 
 ## 3. Start the server (GPU)
@@ -23,7 +23,7 @@ sh serve/to_gguf.sh round1          # -> F:/Soft/Python/hf-cache/gguf/round1-Q4_
 ```sh
 docker run -d --name rc-llama --restart on-failure:20 --gpus all -p 127.0.0.1:8080:8080 \
   -v F:/Soft/Python/hf-cache:/cache ghcr.io/ggml-org/llama.cpp:full-cuda --server \
-  -m /cache/gguf/round1-Q4_K_M.gguf --jinja -ngl 99 -c 49152 -np 8 \
+  -m /cache/gguf/round1-Q8_0.gguf --jinja -ngl 99 -c 49152 -np 8 \
   --host 0.0.0.0 --port 8080
 ```
 
@@ -37,5 +37,9 @@ python -m agent.practice solve --url http://127.0.0.1:8080 --hours 2
 python -m agent.run "A crate that parses semantic versions" --out my_crate --url http://127.0.0.1:8080/v1
 ```
 
-Q4_K_M is a different quantization from the NF4 used in training and in eval/compare.py, so
+Use Q8_0. On the same 32 practice tasks (temperature 0.6, first answer) the round 1 model
+passed 6 with NF4 (transformers), 3 with Q4_K_M and 7 with Q8_0. Q8_0 takes about 6 GB of VRAM
+with 8 slots; Q4_K_M about 4.8 GB.
+
+Q8_0 is a different quantization from the NF4 used in training and in eval/compare.py, so
 scores measured through the server must be compared with each other, not with NF4 scores.
