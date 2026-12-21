@@ -40,6 +40,7 @@ from agent.answer import (  # noqa: E402
     join_files,
     split_files,
 )
+from agent.edits import apply_fix  # noqa: E402
 from agent.run import MAX_OUTPUT, Check, Message, check_files, check_in_sandbox  # noqa: E402
 
 TASKS = ROOT / "data" / "practice" / "tasks.jsonl"
@@ -319,7 +320,7 @@ def solve(args: argparse.Namespace) -> None:
         if failed:
             talks = [fix_messages(batch[i].prompt, files[i], checks[i]) for i in failed]
             fixes = answer(talks)
-            merged = [files[i] | split_files(text) for i, text in zip(failed, fixes)]
+            merged = [apply_fix(files[i], text)[0] for i, text in zip(failed, fixes)]
             results = parallel_map(
                 lambda pair: check_answer(*pair), zip([batch[i] for i in failed], merged)
             )

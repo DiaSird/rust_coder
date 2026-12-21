@@ -35,6 +35,13 @@ STD_ONLY = "Use only the standard library (no dependencies)."
 
 FIX_PROMPT = (
     "`{command}` failed:\n\n```text\n{output}\n```\n\n"
+    "Explain the cause in one or two sentences and fix it with edits (agent/edits.py): for each "
+    "file write `=== edit <path> ===`, then for each change `<<<<<<< SEARCH`, the exact lines to "
+    "replace (only a few, unique in the file), `=======`, the new lines and `>>>>>>> REPLACE`, "
+    "and end the file with `=== end ===`. Write a whole file only when it is new."
+)
+# The instruction of the earlier prompt, which asked for whole files (round 1 and 2 data).
+OLD_FIX_INSTRUCTION = (
     "Explain the cause in one or two sentences and fix it. Write only the files you change, "
     "complete, each between a `=== path ===` line and a `=== end ===` line."
 )
@@ -53,7 +60,7 @@ def split_files(text: str) -> dict[str, str]:
     files: dict[str, str] = {}
     for index, marker in enumerate(markers):
         path = marker.group(1).strip("` ")
-        if path == END:
+        if path == END or path.startswith("edit "):  # edits: agent/edits.py
             continue
 
         stop = markers[index + 1].start() if index + 1 < len(markers) else len(text)

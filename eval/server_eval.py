@@ -31,7 +31,8 @@ for folder in (ROOT, ROOT / "eval"):
 
 from agent.answer import split_files  # noqa: E402
 from agent.practice import HOLDOUT, TASKS, PracticeTask, check_answer, fix_messages  # noqa: E402
-from agent.run import Checker, check_files, check_in_sandbox  # noqa: E402
+from agent.edits import apply_fix  # noqa: E402
+from agent.run import Checker, check_files, check_in_sandbox, with_problems  # noqa: E402
 from serve.llama_client import LlamaServer  # noqa: E402
 
 OUT = ROOT / "runs" / "server_eval"
@@ -50,14 +51,14 @@ def solve(
     """Answer, then fix like the agent (agent/run.py): the model sees only its own compiler
     and test output, never the hidden or original tests that score the result."""
     first = split_files(server.chat([{"role": "user", "content": prompt}]))
-    files, fixes = dict(first), 0
+    files, fixes, problems = dict(first), 0, []
     while fixes < max_fixes:
-        check = check_files(files, checker)
+        check = with_problems(check_files(files, checker), problems)
         if check.ok:
             break
 
         fixes += 1
-        files |= split_files(server.chat(fix_messages(prompt, files, check)))
+        files, problems = apply_fix(files, server.chat(fix_messages(prompt, files, check)))
 
     return Solution(first, files, fixes)
 

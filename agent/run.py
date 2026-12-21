@@ -27,6 +27,7 @@ for folder in (ROOT, ROOT / "eval"):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
 
+from agent.edits import apply_fix  # noqa: E402
 from agent.answer import (  # noqa: E402
     CODER_PROMPT,
     FIX_PROMPT,
@@ -166,10 +167,14 @@ def solve(
 
     while True:
         attempt.answer = model(messages, temperature)
-        attempt.files |= split_files(attempt.answer)
+        problems: list[str] = []
+        if attempt.fixes == 0:
+            attempt.files = split_files(attempt.answer)
+        else:
+            attempt.files, problems = apply_fix(attempt.files, attempt.answer)
 
         say("\n[check] compiling and testing in the sandbox...")
-        check = check_files(attempt.files, checker)
+        check = with_problems(check_files(attempt.files, checker), problems)
         if check.ok:
             say("[check] passed")
             attempt.ok = True
@@ -192,6 +197,15 @@ def solve(
                 ),
             },
         ]
+
+
+def with_problems(check: Check, problems: list[str]) -> Check:
+    """Edits that could not be applied are reported to the model with the compiler output."""
+    if not problems:
+        return check
+
+    note = "These edits were not applied:\n" + "\n".join(problems)
+    return Check(check.command, False, f"{note}\n\n{check.output}")
 
 
 def _current_files(files: dict[str, str]) -> str:
