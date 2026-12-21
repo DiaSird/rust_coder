@@ -24,6 +24,7 @@ import random
 import re
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -238,9 +239,45 @@ def fix_messages(prompt: str, files: dict[str, str], check: Check) -> list[Messa
     ]
 
 
-def solve(args: argparse.Namespace) -> None:
+def _server_answers(args: argparse.Namespace) -> Callable[[list[list[Message]]], list[str]]:
+    """Answers from a llama.cpp server (serve/llamacpp.md); much faster than transformers."""
+    from serve.llama_client import LlamaServer
+
+    server = LlamaServer(args.url, args.max_new_tokens, parallel=args.batch_size)
+    return lambda conversations: server.chat_all(conversations, args.temperature)
+
+
+def _local_answers(
+    ckpt: Path, max_new_tokens: int, args: argparse.Namespace
+) -> Callable[[list[list[Message]]], list[str]]:
+    """Answers from the checkpoint loaded with transformers (4-bit) on this GPU."""
     from agent_eval import Generator, clean
     from hf_types import complete
+
+    generator = Generator("practice", ckpt, True, max_new_tokens)
+
+    def answer(conversations: list[list[Message]]) -> list[str]:
+        prompts = [
+            generator.tok.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+            )
+            for messages in conversations
+        ]
+        texts = complete(
+            generator.model,
+            generator.tok,
+            [str(prompt) for prompt in prompts],
+            max_new_tokens,
+            do_sample=True,
+            temperature=args.temperature,
+            top_p=0.95,
+        )
+        return [clean(text) for text in texts]
+
+    return answer
+
+
+def solve(args: argparse.Namespace) -> None:
     from sandbox import parallel_map
 
     tasks = [PracticeTask(**json.loads(line)) for line in TASKS.open(encoding="utf-8")]
@@ -254,25 +291,9 @@ def solve(args: argparse.Namespace) -> None:
     tasks.sort(key=lambda task: task.size)
     batches = [tasks[i : i + args.batch_size] for i in range(0, len(tasks), args.batch_size)]
 
-    generator = Generator("practice", args.ckpt, True, args.max_new_tokens)
-
-    def answer(conversations: list[list[Message]]) -> list[str]:
-        prompts = [
-            generator.tok.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
-            )
-            for messages in conversations
-        ]
-        texts = complete(
-            generator.model,
-            generator.tok,
-            [str(prompt) for prompt in prompts],
-            args.max_new_tokens,
-            do_sample=True,
-            temperature=args.temperature,
-            top_p=0.95,
-        )
-        return [clean(text) for text in texts]
+    answer = (
+        _server_answers(args) if args.url else _local_answers(args.ckpt, args.max_new_tokens, args)
+    )
 
     start = time.time()
     solved = fixed = seen = 0
@@ -359,7 +380,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(run=build)
 
     p = sub.add_parser("solve")
-    p.add_argument("--ckpt", type=Path, required=True)
+    p.add_argument("--ckpt", type=Path, help="checkpoint to load with transformers")
+    p.add_argument("--url", help="llama.cpp server instead, e.g. http://127.0.0.1:8080")
     p.add_argument("--hours", type=float, default=3.0)
     p.add_argument("--batch_size", type=int, default=8)
     p.add_argument("--max_new_tokens", type=int, default=1500)
