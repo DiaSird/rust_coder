@@ -111,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--url", default="http://127.0.0.1:8080")
     ap.add_argument("--name", required=True)
     ap.add_argument("--parallel", type=int, default=6, help="slots of the server")
+    ap.add_argument("--sets", nargs="*", default=["tasks", "holdout", "humaneval"])
     args = ap.parse_args(argv)
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -121,8 +122,10 @@ def main(argv: list[str] | None = None) -> int:
         "humaneval": lambda server: humaneval(server, args.parallel),
     }
     for name, run in sets.items():
-        max_tokens = 1500 if name == "holdout" else 4096
-        server = LlamaServer(args.url, max_tokens, parallel=args.parallel)
+        if name not in args.sets:
+            continue
+
+        server = LlamaServer(args.url, 4096, parallel=args.parallel)
         start = time.time()
         result, rows = run(server)
         summary[name] = result | {"minutes": round((time.time() - start) / 60, 1)}
@@ -132,7 +135,11 @@ def main(argv: list[str] | None = None) -> int:
 
         print(json.dumps({name: summary[name]}), flush=True)
 
-    (OUT / f"{args.name}.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    path = OUT / f"{args.name}.json"
+    if path.exists():  # keep the sets that were not run this time
+        summary = json.loads(path.read_text(encoding="utf-8")) | summary
+
+    path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return 0
 
 
