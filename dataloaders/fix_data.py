@@ -9,6 +9,8 @@ only the one-sentence explanation is a template.
 Held-out practice tasks and files that share code with the held-out crates are left out.
 
     python -m dataloaders.fix_data --out data/fixes/fixes.jsonl --per_file 2
+    python -m dataloaders.fix_data --commits data/commitpackft/data/rust/data.jsonl \
+        --out data/fixes/commits.jsonl
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "eval"))
 
-from agent.answer import CODER_PROMPT, FIX_PROMPT, STD_ONLY, join_files  # noqa: E402
+from agent.answer import CODER_PROMPT, EDIT_PROMPT, FIX_PROMPT, STD_ONLY, join_files  # noqa: E402
 from agent.edits import make_edits  # noqa: E402
 from agent.run import MAX_OUTPUT, check_in_sandbox  # noqa: E402
 
@@ -146,6 +148,37 @@ def pair(spec: str, source: str, rng: random.Random) -> dict[str, str] | None:
     }
 
 
+PERMISSIVE = {"mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause", "unlicense", "isc", "zlib"}
+
+
+def commit_pairs(path: Path, max_chars: int) -> list[dict[str, str]]:
+    """Edit requests from human commits (CommitPackFT, Rust): message + file -> edits.
+
+    Only permissively licensed repositories; commits that rewrite most of the file are left
+    out, because the point is a small edit.
+    """
+    pairs = []
+    for line in path.open(encoding="utf-8"):
+        row = json.loads(line)
+        old, new = row["old_contents"], row["new_contents"]
+        if row["license"] not in PERMISSIVE or not old or old == new:
+            continue
+        if max(len(old), len(new)) > max_chars or row["old_file"] != row["new_file"]:
+            continue
+
+        name = row["new_file"]
+        edits = make_edits({name: old}, {name: new})
+        if len(edits) > len(new) / 2:
+            continue
+
+        request = EDIT_PROMPT.format(path=name, request=row["message"].strip(), text=old.rstrip())
+        pairs.append(
+            {"instruction": request, "context": "", "response": edits, "mistake": "commit"}
+        )
+
+    return pairs
+
+
 def main(argv: list[str] | None = None) -> int:
     from agent.practice import HOLDOUT, TASKS
     from sandbox import parallel_map
@@ -155,7 +188,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=ROOT / "data/fixes/fixes.jsonl")
     ap.add_argument("--per_file", type=int, default=2)
     ap.add_argument("--max_chars", type=int, default=6000, help="longer files do not fit")
+    ap.add_argument("--commits", type=Path, help="CommitPackFT rust data.jsonl instead")
     args = ap.parse_args(argv)
+
+    if args.commits is not None:
+        rows = commit_pairs(args.commits, args.max_chars)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with args.out.open("w", encoding="utf-8", newline="\n") as out:
+            for row in rows:
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+        print(f"{len(rows)} edit pairs from human commits -> {args.out}")
+        return 0
 
     held_out = set(json.loads(HOLDOUT.read_text()))
     known = {row["name"] for row in map(json.loads, TASKS.open(encoding="utf-8"))}

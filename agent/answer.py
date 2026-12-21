@@ -40,6 +40,13 @@ FIX_PROMPT = (
     "replace (only a few, unique in the file), `=======`, the new lines and `>>>>>>> REPLACE`, "
     "and end the file with `=== end ===`. Write a whole file only when it is new."
 )
+EDIT_PROMPT = (
+    "Change `{path}` as follows: {request}\n\n```rust\n{text}\n```\n\n"
+    "Answer with edits: `=== edit {path} ===`, then for each change `<<<<<<< SEARCH`, the exact "
+    "lines to replace (only a few, unique in the file), `=======`, the new lines and "
+    "`>>>>>>> REPLACE`, and `=== end ===`."
+)
+
 # The instruction of the earlier prompt, which asked for whole files (round 1 and 2 data).
 OLD_FIX_INSTRUCTION = (
     "Explain the cause in one or two sentences and fix it. Write only the files you change, "
